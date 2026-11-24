@@ -50,6 +50,7 @@ export function SettingsMenu({ user }: { user: PublicAdmin }) {
     { href: "/admin/settings/audit", label: "Audit log", permission: "audit.view" as const },
     { href: "/admin/settings/upcoming", label: "Upcoming features", permission: "roadmap.view" as const },
     { href: "/admin/trading", label: "Trading dashboard", permission: "trading.view" as const },
+    { href: "/admin/strategy-tracker", label: "Strategy Tracker", permission: "strategies.manage" as const },
     { href: "/admin/account", label: "My account", permission: null },
   ];
 

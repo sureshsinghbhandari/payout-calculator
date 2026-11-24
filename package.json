@@ -11,6 +11,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "seed:demo": "node --env-file=.env.local --conditions react-server --import tsx scripts/seed-demo.ts",
+    "seed:strategies": "node --env-file=.env.local --conditions react-server --import tsx scripts/seed-strategies.ts",
     "trading:sync": "node --conditions react-server --import tsx scripts/sync-trading.mts",
     "docs:features": "tsx docs/build-features.ts",
     "migrate:vercel-to-supabase": "node --env-file=.env.local --import tsx scripts/migrate-vercel-to-supabase.ts",

@@ -35,6 +35,7 @@ export type Permission =
   | "audit.view"
   | "roadmap.view"
   | "trading.view"
+  | "strategies.manage"
   // Reviewing investors' requests for a copy of their data or account deletion.
   | "privacy.manage"
   // TEMPORARY: permanent deletion of inquiries, to be removed before go-live.
@@ -61,6 +62,7 @@ const ROLE_PERMISSIONS: Record<AdminRole, readonly Permission[]> = {
     "audit.view",
     "roadmap.view",
     "trading.view",
+    "strategies.manage",
     "privacy.manage",
     "inquiries.purge",
   ],
