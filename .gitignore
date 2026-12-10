@@ -30,8 +30,10 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
-
+# env files: these hold keys and passwords and must NEVER be committed
+# (the repository is public, and leaked keys get revoked or abused within minutes).
+.env*
+!.env.example
 
 # vercel
 .vercel
