@@ -35,6 +35,8 @@ export type Permission =
   | "audit.view"
   | "roadmap.view"
   | "trading.view"
+  // Placing, editing and cancelling real orders on the LIVE Tradier account (Settings > Trading orders).
+  | "trading.orders"
   | "strategies.manage"
   // Reviewing investors' requests for a copy of their data or account deletion.
   | "privacy.manage"
@@ -62,6 +64,7 @@ const ROLE_PERMISSIONS: Record<AdminRole, readonly Permission[]> = {
     "audit.view",
     "roadmap.view",
     "trading.view",
+    "trading.orders",
     "strategies.manage",
     "privacy.manage",
     "inquiries.purge",

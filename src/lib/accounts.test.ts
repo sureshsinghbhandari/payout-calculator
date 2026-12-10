@@ -32,6 +32,7 @@ const ALL_PERMISSIONS: Permission[] = [
   "audit.view",
   "roadmap.view",
   "trading.view",
+  "trading.orders",
   "privacy.manage",
   "inquiries.purge",
 ];
@@ -60,6 +61,7 @@ describe("can (role permissions)", () => {
   it("never gives Sales Admin earnings rates, trading data or privacy requests", () => {
     expect(can("sales", "rates.manage")).toBe(false);
     expect(can("sales", "trading.view")).toBe(false);
+    expect(can("sales", "trading.orders")).toBe(false);
     expect(can("sales", "privacy.manage")).toBe(false);
     expect(can("sales", "users.manage")).toBe(false);
   });

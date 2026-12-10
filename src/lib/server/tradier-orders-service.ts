@@ -1,0 +1,567 @@
+import "server-only";
+import { randomBytes } from "node:crypto";
+import { NextResponse, type NextRequest } from "next/server";
+import type { AdminUser } from "../accounts";
+import { adminActor } from "../audit";
+import { easternDay, todayEastern } from "../time";
+import {
+  FOREIGN_WARNING,
+  type AccountResponse,
+  type ActionResponse,
+  type ApiFailure,
+  type AttemptRow,
+  type ChainResponse,
+  type MarketResponse,
+  type OrderRow,
+  type PositionRow,
+  type QuotesResponse,
+  type SubmitResponse,
+} from "../tradier-orders-api";
+import {
+  buildModifyParams,
+  buildOrderParams,
+  contractLabel,
+  describeTicket,
+  editBlockedReason,
+  editProblems,
+  findHeldConflicts,
+  immediateLegs,
+  isFinalStatus,
+  isPendingStatus,
+  makeTag,
+  multilegNetFill,
+  multiplierFor,
+  ownedPart,
+  positionOwnership,
+  ticketProblems,
+  ticketSymbols,
+  unrealizedPnl,
+  type BrokerOrder,
+  type OrderEdit,
+  type Ticket,
+} from "../tradier-orders";
+import { recordAudit } from "./audit-store";
+import { requireAdminPermission } from "./auth";
+import * as tradier from "./tradier";
+import {
+  addLogEntry,
+  ledgerQuantities,
+  ownTags,
+  readOrderLog,
+  reconcileOrderLog,
+  updateLogEntry,
+  type OrderLog,
+} from "./tradier-order-log";
+
+/**
+ * What the Trading orders routes do, on the one LIVE Tradier account. The
+ * account is shared with another app's automated strategies, so:
+ *  - nothing here runs by itself; every order, edit or cancel is one admin's
+ *    confirmed click, and there is no bulk action;
+ *  - positions are read fresh before every order, and an order that would
+ *    reduce or flip a position this page did not open is refused unless the
+ *    admin ticked the warning;
+ *  - edits, cancels and closes are only allowed on this page's own orders and
+ *    positions (checked here, not only hidden on the page);
+ *  - an intent record is written before an order is sent, and a lost reply is
+ *    looked up by its tag instead of sending again;
+ *  - a failed read is reported as unknown, never as empty, and never acted on.
+ */
+
+type Result<T> = { status: number; body: T | ApiFailure };
+
+const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+export function respond<T>(result: Result<T>): NextResponse {
+  return json(result.body, result.status);
+}
+
+function fail(status: number, error: string, extra: Partial<ApiFailure> = {}): Result<never> {
+  return { status, body: { ok: false, error, ...extra } };
+}
+
+function fromTradier(failure: tradier.TradierFailure, prefix = ""): Result<never> {
+  const status =
+    failure.kind === "rate-limit" ? 429 : failure.kind === "not-configured" ? 503 : failure.kind === "refused" ? 422 : failure.kind === "timeout" ? 504 : 502;
+  return fail(status, `${prefix}${failure.error}`, { kind: failure.kind, ...(failure.retryAfterMs ? { retryAfterMs: failure.retryAfterMs } : {}) });
+}
+
+/**
+ * Every route: a signed-in Master Admin, Tradier configured, and for a
+ * change a same-site request (the session cookie is SameSite=Strict too).
+ */
+export async function guardRequest(request: NextRequest, options: { mutation: boolean }): Promise<{ admin: AdminUser } | { response: NextResponse }> {
+  const admin = await requireAdminPermission("trading.orders");
+  if (!admin) return { response: json({ ok: false, error: "Your session has ended. Sign in again as a Master Admin." }, 401) };
+  if (options.mutation) {
+    const site = request.headers.get("sec-fetch-site");
+    const origin = request.headers.get("origin");
+    let sameHost = true;
+    if (origin) {
+      try {
+        sameHost = new URL(origin).host === request.headers.get("host");
+      } catch {
+        sameHost = false;
+      }
+    }
+    if ((site && site !== "same-origin") || !sameHost) {
+      return { response: json({ ok: false, error: "Refused: the request did not come from this site." }, 403) };
+    }
+  }
+  if (!tradier.isTradierConfigured()) {
+    return {
+      response: json({ ok: false, kind: "not-configured", error: "Trading orders are not set up: TRADIER_ACCESS_TOKEN and TRADIER_ACCOUNT_ID are not both set." }, 503),
+    };
+  }
+  return { admin };
+}
+
+const SYMBOL_RE = /^[A-Z][A-Z0-9./-]{0,9}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function cleanSymbol(value: string | null): string | null {
+  const symbol = (value ?? "").trim().toUpperCase();
+  return SYMBOL_RE.test(symbol) ? symbol : null;
+}
+
+export function cleanDate(value: string | null): string | null {
+  return value && DATE_RE.test(value) ? value : null;
+}
+
+// ---------------------------------------------------------------- Market data
+
+export async function marketInfo(symbol: string): Promise<Result<MarketResponse>> {
+  const [expirations, quotes] = await Promise.all([tradier.getExpirations(symbol), tradier.getQuotes([symbol])]);
+  if (!expirations.ok) return fromTradier(expirations, "Could not read Tradier: ");
+  return {
+    status: 200,
+    body: { ok: true, symbol, expirations: expirations.value, quote: quotes.ok ? (quotes.value.find((q) => q.symbol === symbol) ?? null) : null },
+  };
+}
+
+export async function chainInfo(symbol: string, expiration: string): Promise<Result<ChainResponse>> {
+  const [chain, quotes] = await Promise.all([tradier.getChain(symbol, expiration), tradier.getQuotes([symbol])]);
+  if (!chain.ok) return fromTradier(chain, "Could not read Tradier: ");
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      symbol,
+      expiration,
+      options: chain.value,
+      quote: quotes.ok ? (quotes.value.find((q) => q.symbol === symbol) ?? null) : null,
+      at: new Date().toISOString(),
+    },
+  };
+}
+
+export async function quotesInfo(symbols: string[]): Promise<Result<QuotesResponse>> {
+  const quotes = await tradier.getQuotes(symbols);
+  if (!quotes.ok) return fromTradier(quotes, "Could not read Tradier: ");
+  return { status: 200, body: { ok: true, quotes: quotes.value, at: new Date().toISOString() } };
+}
+
+// ---------------------------------------------------------------- Account snapshot
+
+/** This page's unfinished orders that are not on today's list (e.g. a GTC order from an earlier day): a few are looked up one by one. */
+async function earlierOwnOrders(today: BrokerOrder[]): Promise<BrokerOrder[]> {
+  const { log } = await readOrderLog();
+  const listed = new Set(today.map((o) => o.id));
+  const listedTags = new Set(today.map((o) => o.tag).filter(Boolean));
+  const missing = log.entries
+    .filter((e) => (e.action === "place" || e.action === "close") && e.orderId && !listed.has(e.orderId) && !(e.tag && listedTags.has(e.tag)))
+    .filter((e) => !isFinalStatus(e.status) && e.status !== "refused" && e.status !== "not-placed")
+    .slice(-3);
+  const found: BrokerOrder[] = [];
+  for (const entry of missing) {
+    const result = await tradier.getOrder(entry.orderId as string);
+    if (result.ok) found.push(result.value);
+  }
+  return found;
+}
+
+function retryAfter(...results: ({ ok: boolean; retryAfterMs?: number } | null)[]): number | null {
+  const waits = results.map((r) => (r && !r.ok ? (r.retryAfterMs ?? 0) : 0)).filter((w) => w > 0);
+  return waits.length > 0 ? Math.max(...waits) : null;
+}
+
+function orderRow(order: BrokerOrder, own: boolean): OrderRow {
+  const symbol = order.optionSymbol ?? order.legs[0]?.optionSymbol ?? order.legs[0]?.symbol ?? order.symbol ?? "";
+  const label =
+    order.class === "multileg"
+      ? `${order.symbol ?? ""} ${order.strategy ?? "multileg"}: ${order.legs.map((l) => `${l.side?.startsWith("sell") ? "-" : "+"}${contractLabel(l.optionSymbol ?? l.symbol ?? "")}`).join(" / ")}`
+      : contractLabel(symbol);
+  return {
+    order,
+    own,
+    label,
+    netFill: order.class === "multileg" ? multilegNetFill(order) : null,
+    editBlocked: editBlockedReason(order),
+  };
+}
+
+export async function accountSnapshot(options: { withBalances: boolean }): Promise<Result<AccountResponse>> {
+  const [positions, orders, balances] = await Promise.all([
+    tradier.getPositions(),
+    tradier.listOrders(),
+    options.withBalances ? tradier.getBalances() : Promise.resolve(null),
+  ]);
+
+  let log: OrderLog | null = null;
+  let logError: string | null = null;
+  try {
+    if (orders.ok) {
+      const earlier = await earlierOwnOrders(orders.value);
+      log = await reconcileOrderLog([...orders.value, ...earlier], positions.ok ? positions.value : null);
+    } else {
+      log = (await readOrderLog()).log;
+    }
+  } catch (error) {
+    console.error("Reading the Tradier order log failed", error instanceof Error ? error.message : error);
+    logError = "This app's order log could not be read, so no row is marked as this page's and Edit / Cancel / Close are off.";
+  }
+
+  const ledger = log ? ledgerQuantities(log) : {};
+  const tags = log ? ownTags(log) : new Set<string>();
+
+  let quotesError: string | null = null;
+  let quotesResult: Awaited<ReturnType<typeof tradier.getQuotes>> | null = null;
+  let positionRows: AccountResponse["positions"];
+  if (positions.ok) {
+    quotesResult = positions.value.length > 0 ? await tradier.getQuotes(positions.value.map((p) => p.symbol)) : { ok: true, value: [] };
+    if (!quotesResult.ok) quotesError = `Marks could not be read: ${quotesResult.error}`;
+    const quotes = quotesResult.ok ? quotesResult.value : [];
+    const rows: PositionRow[] = positions.value.map((position) => {
+      const quote = quotes.find((q) => q.symbol === position.symbol);
+      const multiplier = multiplierFor(position.symbol);
+      return {
+        ...position,
+        label: contractLabel(position.symbol),
+        multiplier,
+        last: quote?.last ?? null,
+        bid: quote?.bid ?? null,
+        ask: quote?.ask ?? null,
+        pnl: unrealizedPnl({ quantity: position.quantity, last: quote?.last ?? null, costBasis: position.costBasis, multiplier }),
+        ownership: log ? positionOwnership(position.quantity, ledger[position.symbol]) : "other",
+        own: log ? ownedPart(position.quantity, ledger[position.symbol]) : 0,
+      };
+    });
+    positionRows = { ok: true, value: rows };
+  } else {
+    positionRows = { ok: false, error: `Could not read Tradier: ${positions.error}` };
+  }
+
+  let orderRows: AccountResponse["orders"];
+  if (orders.ok) {
+    const rows = orders.value
+      .map((order) => orderRow(order, Boolean(log && order.tag && tags.has(order.tag))))
+      .sort((a, b) => (String(b.order.createDate) > String(a.order.createDate) ? 1 : -1));
+    orderRows = { ok: true, value: rows };
+  } else {
+    orderRows = { ok: false, error: `Could not read Tradier: ${orders.error}` };
+  }
+
+  const today = todayEastern();
+  const listedTags = new Set(orders.ok ? orders.value.map((o) => o.tag).filter(Boolean) : []);
+  const attempts: AttemptRow[] = (log?.entries ?? [])
+    .filter((e) => (e.action === "place" || e.action === "close") && easternDay(e.at) === today && !(e.tag && listedTags.has(e.tag)))
+    .filter((e) => orders.ok || !e.orderId)
+    .map((e) => ({ id: e.id, at: e.at, description: e.description, status: e.status, error: e.error, tag: e.tag, kind: e.kind }))
+    .reverse();
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      at: new Date().toISOString(),
+      account: { label: tradier.TRADIER_ACCOUNT_LABEL, masked: tradier.maskedTradierAccount() },
+      balances: balances === null ? null : balances.ok ? { ok: true, value: balances.value } : { ok: false, error: `Could not read Tradier: ${balances.error}` },
+      positions: positionRows,
+      quotesError,
+      orders: orderRows,
+      attempts,
+      logError,
+      retryAfterMs: retryAfter(positions, orders, balances, quotesResult),
+    },
+  };
+}
+
+// ---------------------------------------------------------------- Placing an order
+
+function newTag(): string {
+  return makeTag(todayEastern(), randomBytes(5).toString("hex"));
+}
+
+async function safeUpdate(id: string, patch: Parameters<typeof updateLogEntry>[1]): Promise<void> {
+  try {
+    await updateLogEntry(id, patch);
+  } catch (error) {
+    // The intent entry stays as it was; the next refresh matches the order by its tag.
+    console.error("Updating the Tradier order log failed", error instanceof Error ? error.message : error);
+  }
+}
+
+function audit(admin: AdminUser, action: string, summary: string): void {
+  recordAudit({ actor: adminActor(admin), category: "trading", action, summary });
+}
+
+/** Looks a just-sent order up by its tag. ok:true with null means "read the whole list and it is not there". */
+async function findOrderByTag(tag: string): Promise<tradier.TradierResult<BrokerOrder | null>> {
+  const orders = await tradier.listOrders();
+  if (!orders.ok) return orders;
+  return { ok: true, value: orders.value.find((o) => o.tag === tag) ?? null };
+}
+
+/**
+ * Preview (dry run, nothing placed) or place one ticket. The ticket is
+ * checked again here, positions and this app's order log are read fresh
+ * (a failed read stops it), and a reduction of a position this page did not
+ * open needs `acknowledgeForeign`.
+ */
+export async function submitTicket(admin: AdminUser, ticket: Ticket, options: { preview: boolean; acknowledgeForeign: boolean }): Promise<Result<SubmitResponse>> {
+  const problems = ticketProblems(ticket);
+  if (problems.length > 0) return fail(400, problems.join(" "));
+  const description = describeTicket(ticket);
+
+  const positions = await tradier.getPositions();
+  if (!positions.ok) {
+    return fromTradier(positions, "Nothing was sent: the account's positions could not be read from Tradier (a failed read is never taken as \"no positions\"). ");
+  }
+  let log: OrderLog;
+  try {
+    log = (await readOrderLog()).log;
+  } catch (error) {
+    console.error("Reading the Tradier order log failed", error instanceof Error ? error.message : error);
+    return fail(503, "Nothing was sent: this app's order log could not be read, so this order could not be recorded first.");
+  }
+  const ledger = ledgerQuantities(log);
+
+  if (ticket.kind === "close") {
+    const held = positions.value.find((p) => p.symbol === ticket.symbol)?.quantity ?? 0;
+    if (held === 0 || Math.sign(held) !== Math.sign(ticket.quantity) || Math.abs(ticket.quantity) > Math.abs(held)) {
+      return fail(409, "That position has changed since the page last read it. Nothing was sent; check Open positions again.");
+    }
+    if (Math.abs(ticket.quantity) > Math.abs(ownedPart(held, ledger[ticket.symbol]))) {
+      return fail(403, `Nothing was sent: only what this page opened can be closed here. ${FOREIGN_WARNING}`);
+    }
+  }
+
+  const conflicts = findHeldConflicts(immediateLegs(ticket), positions.value, ledger);
+  const foreignBlocked = conflicts.some((c) => c.foreign);
+
+  if (options.preview) {
+    const preview = await tradier.previewOrder(buildOrderParams(ticket, newTag()));
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        mode: "preview",
+        description,
+        preview: preview.ok ? preview.value : null,
+        previewError: preview.ok ? null : preview.error,
+        previewRefused: !preview.ok && preview.kind === "refused",
+        conflicts,
+        foreignBlocked,
+      },
+    };
+  }
+
+  if (foreignBlocked && !options.acknowledgeForeign) {
+    return fail(409, `Nothing was sent. ${FOREIGN_WARNING}`, { conflicts, kind: "foreign" });
+  }
+
+  const tag = newTag();
+  const params = buildOrderParams(ticket, tag);
+  let entryId: string;
+  try {
+    const entry = await addLogEntry({
+      by: admin.username,
+      action: ticket.kind === "close" ? "close" : "place",
+      kind: ticket.kind,
+      tag,
+      description,
+      params,
+      symbols: ticketSymbols(ticket),
+      orderId: null,
+      status: "sending",
+      error: null,
+    });
+    entryId = entry.id;
+  } catch (error) {
+    console.error("Writing the Tradier order intent failed", error instanceof Error ? error.message : error);
+    return fail(503, "Nothing was sent: this app's order log could not be saved, so the order could not be recorded first.");
+  }
+
+  const placed = await tradier.placeOrder(params);
+  if (placed.ok) {
+    await safeUpdate(entryId, { orderId: placed.value.id, status: "submitted" });
+    audit(admin, "trading.order.place", `${description.replace(/\?$/, "")}: sent, Tradier order ${placed.value.id} (${tag}).`);
+    return { status: 200, body: { ok: true, mode: "placed", description, orderId: placed.value.id, tag, message: `Sent. Tradier order ${placed.value.id}.` } };
+  }
+
+  if (placed.notSent) {
+    await safeUpdate(entryId, { status: "not-placed", error: placed.error });
+    return fail(placed.kind === "rate-limit" ? 429 : 503, `Nothing was sent. ${placed.error}`, { kind: placed.kind, retryAfterMs: placed.retryAfterMs });
+  }
+  if (placed.kind === "refused") {
+    await safeUpdate(entryId, { status: "refused", error: placed.error });
+    audit(admin, "trading.order.refused", `${description.replace(/\?$/, "")}: refused by Tradier (${placed.error}).`);
+    return fail(422, `Tradier refused the order: ${placed.error}`, { kind: "refused" });
+  }
+
+  // The outcome is not known (rate limit, timeout, lost reply): look the order up by its tag before saying anything.
+  const lookup = await findOrderByTag(tag);
+  if (lookup.ok && lookup.value) {
+    await safeUpdate(entryId, { orderId: lookup.value.id, status: lookup.value.status });
+    audit(admin, "trading.order.place", `${description.replace(/\?$/, "")}: reply lost, found by tag as Tradier order ${lookup.value.id}.`);
+    return {
+      status: 200,
+      body: { ok: true, mode: "placed", description, orderId: lookup.value.id, tag, message: `The reply was lost, but the order was found on Tradier by its tag: order ${lookup.value.id}.` },
+    };
+  }
+  if (lookup.ok && placed.kind === "rate-limit") {
+    await safeUpdate(entryId, { status: "not-placed", error: placed.error });
+    return fail(429, "Tradier rate-limited the order. It was looked up by its tag and was NOT placed. Wait a few seconds, then send it again.", {
+      kind: "rate-limit",
+      retryAfterMs: placed.retryAfterMs,
+    });
+  }
+  await safeUpdate(entryId, { status: "unknown", error: placed.error });
+  audit(admin, "trading.order.unknown", `${description.replace(/\?$/, "")}: outcome unknown (${placed.error}).`);
+  return fail(
+    504,
+    `${placed.error} ${lookup.ok ? "The order is not on Tradier's list yet" : "Tradier's order list could not be checked"}, so whether it was placed is not known. It shows in Today's orders as "unknown" and is matched by its tag (${tag}) on the next refresh. Do not send it again until it is resolved.`,
+    { kind: "unknown" },
+  );
+}
+
+// ---------------------------------------------------------------- Editing and cancelling this page's own orders
+
+async function ownOrder(id: string): Promise<Result<never> | { order: BrokerOrder }> {
+  if (!/^\d{1,20}$/.test(id)) return fail(400, "Unknown order.");
+  const order = await tradier.getOrder(id);
+  if (!order.ok) return fromTradier(order, "Nothing was sent: the order could not be read from Tradier. ");
+  let log: OrderLog;
+  try {
+    log = (await readOrderLog()).log;
+  } catch (error) {
+    console.error("Reading the Tradier order log failed", error instanceof Error ? error.message : error);
+    return fail(503, "Nothing was sent: this app's order log could not be read, so it is not known whether this order is this page's.");
+  }
+  if (!order.value.tag || !ownTags(log).has(order.value.tag)) {
+    return fail(403, `Nothing was sent: only this page's own orders can be changed here. ${FOREIGN_WARNING}`);
+  }
+  return { order: order.value };
+}
+
+function orderLabel(order: BrokerOrder): string {
+  return contractLabel(order.optionSymbol ?? order.symbol ?? "");
+}
+
+export async function editOrder(admin: AdminUser, id: string, edit: OrderEdit): Promise<Result<ActionResponse>> {
+  const found = await ownOrder(id);
+  if ("status" in found) return found;
+  const { order } = found;
+  const problems = editProblems(order, edit);
+  if (problems.length > 0) return fail(400, problems.join(" "));
+
+  const params = buildModifyParams(order, edit);
+  const what = order.type === "stop" ? "stop" : "price";
+  const before = order.type === "stop" ? order.stop : order.price;
+  const description = `Change order ${id} (${orderLabel(order)}): ${what} ${before ?? "—"} → ${params.price ?? params.stop}, ${edit.duration}`;
+  let entryId: string;
+  try {
+    entryId = (
+      await addLogEntry({
+        by: admin.username,
+        action: "modify",
+        kind: order.class,
+        tag: null,
+        description,
+        params,
+        symbols: [order.optionSymbol ?? order.symbol ?? ""].filter(Boolean),
+        orderId: id,
+        status: "sending",
+        error: null,
+      })
+    ).id;
+  } catch (error) {
+    console.error("Writing the Tradier edit intent failed", error instanceof Error ? error.message : error);
+    return fail(503, "Nothing was sent: this app's order log could not be saved.");
+  }
+
+  const result = await tradier.modifyOrder(id, params);
+  if (!result.ok && result.kind === "refused") {
+    await safeUpdate(entryId, { status: "refused", error: result.error });
+    return fail(422, `Tradier refused the change: ${result.error}`, { kind: "refused" });
+  }
+  const after = await tradier.getOrder(id);
+  const now = after.ok ? `Tradier shows it as ${after.value.status}, ${what} ${(order.type === "stop" ? after.value.stop : after.value.price) ?? "—"}, ${after.value.duration ?? "—"}.` : "It could not be read back; check Pending orders.";
+  if (!result.ok) {
+    await safeUpdate(entryId, { status: "unknown", error: result.error });
+    return fail(504, `${result.error} Whether the change went through is not known. ${now}`, { kind: "unknown" });
+  }
+  await safeUpdate(entryId, { status: "submitted" });
+  audit(admin, "trading.order.modify", `${description}.`);
+  return { status: 200, body: { ok: true, message: `Change sent. ${now}`, status: after.ok ? after.value.status : null } };
+}
+
+export async function cancelOwnOrder(admin: AdminUser, id: string): Promise<Result<ActionResponse>> {
+  const found = await ownOrder(id);
+  if ("status" in found) return found;
+  const { order } = found;
+  if (!isPendingStatus(order.status)) return fail(409, `Nothing was sent: the order is already ${order.status}.`);
+
+  const description = `Cancel order ${id} (${orderLabel(order)}${order.legs.length > 0 ? `, all ${order.legs.length} legs` : ""})`;
+  let entryId: string;
+  try {
+    entryId = (
+      await addLogEntry({
+        by: admin.username,
+        action: "cancel",
+        kind: order.class,
+        tag: null,
+        description,
+        params: {},
+        symbols: [order.optionSymbol ?? order.symbol ?? ""].filter(Boolean),
+        orderId: id,
+        status: "sending",
+        error: null,
+      })
+    ).id;
+  } catch (error) {
+    console.error("Writing the Tradier cancel intent failed", error instanceof Error ? error.message : error);
+    return fail(503, "Nothing was sent: this app's order log could not be saved.");
+  }
+
+  const result = await tradier.cancelOrder(id);
+  // A cancel can lose a race with a fill: read the order and the positions again before saying it is gone.
+  const [after, positions] = await Promise.all([tradier.getOrder(id), tradier.getPositions()]);
+  if (after.ok) {
+    try {
+      await reconcileOrderLog([after.value], positions.ok ? positions.value : null);
+    } catch (error) {
+      console.error("Updating the Tradier order log after a cancel failed", error instanceof Error ? error.message : error);
+    }
+  }
+  const status = after.ok ? after.value.status : null;
+  const message =
+    status === "canceled"
+      ? "Canceled."
+      : status === "filled"
+        ? "It filled before the cancel arrived: the position is open (see Open positions)."
+        : status === "partially_filled"
+          ? "Partly filled: Tradier still shows the rest as working. Check Pending orders and Open positions."
+          : status
+            ? `Cancel sent; Tradier still shows it as ${status}. It should update shortly.`
+            : "Cancel sent, but the order could not be read back: check Pending orders.";
+
+  if (!result.ok && result.kind === "refused") {
+    await safeUpdate(entryId, { status: "refused", error: result.error });
+    return fail(422, `Tradier refused the cancel: ${result.error} ${status ? `It is ${status}.` : ""}`.trim(), { kind: "refused" });
+  }
+  await safeUpdate(entryId, { status: result.ok ? (status ?? "submitted") : "unknown", error: result.ok ? null : result.error });
+  audit(admin, "trading.order.cancel", `${description}: ${message}`);
+  if (!result.ok) return fail(504, `${result.error} ${message}`, { kind: "unknown" });
+  return { status: 200, body: { ok: true, message, status } };
+}
