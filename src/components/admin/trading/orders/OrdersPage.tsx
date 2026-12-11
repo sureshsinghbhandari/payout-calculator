@@ -72,6 +72,8 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
   const account = pickAccount(accounts, chosen);
   const kind = account.kind;
   const live = kind === "live";
+  /** The broker's name without the account part ("Suresh Tradier Live" → "Suresh Tradier"). */
+  const broker = account.label.replace(/\s+(Live|Paper)$/i, "");
   const [dialog, setDialog] = useState<DialogState>(null);
   const [newSymbol, setNewSymbol] = useState("");
   const ids = { symbol: useId(), add: useId(), expiration: useId() };
@@ -172,17 +174,31 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Trading orders</h1>
-          {accounts.length > 1 && (
-            <div className="mt-2 flex gap-1.5" role="group" aria-label="Account">
-              {accounts.map((a) => (
-                <button key={a.kind} type="button" className={toggle(a.kind === kind)} aria-pressed={a.kind === kind} onClick={() => switchAccount(a.kind)}>
-                  {a.kind === "live" ? "LIVE account" : "Paper account"}
-                </button>
-              ))}
-            </div>
-          )}
-          <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-700">
-            <span className="font-semibold">{account.label}</span>
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+            {/* One broker, two accounts: "Suresh Tradier" with a Live | Paper switch. */}
+            <span className="font-semibold">{accounts.length > 1 ? broker : account.label}</span>
+            {accounts.length > 1 && (
+              <div className="inline-flex overflow-hidden rounded-lg border border-slate-300" role="group" aria-label="Account">
+                {[...accounts]
+                  .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "live" ? -1 : 1))
+                  .map((a) => {
+                    const active = a.kind === kind;
+                    const tone = !active ? "bg-white text-slate-600 hover:bg-slate-50" : a.kind === "live" ? "bg-red-600 text-white" : "bg-emerald-600 text-white";
+                    return (
+                      <button
+                        key={a.kind}
+                        type="button"
+                        className={`px-3 py-1 text-xs font-bold uppercase tracking-wide ${tone}`}
+                        aria-pressed={active}
+                        title={a.label}
+                        onClick={() => switchAccount(a.kind)}
+                      >
+                        {a.kind === "live" ? "Live" : "Paper"}
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
             {live ? (
               <span className="rounded-full border border-red-300 bg-red-100 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-red-800">Live · real money</span>
             ) : (
@@ -191,7 +207,7 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
               </span>
             )}
             <span className="text-slate-500">Account {account.masked}</span>
-          </p>
+          </div>
         </div>
         <div className="text-right">
           <p className={label}>Option buying power</p>

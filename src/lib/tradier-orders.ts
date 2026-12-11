@@ -1,6 +1,6 @@
 /**
  * Orders on the one Tradier account the Trading orders page trades
- * ("Tradier_Suresh Live", a LIVE real-money account). Pure helpers shared by
+ * ("Suresh Tradier Live", a LIVE real-money account, or "Suresh Tradier Paper"). Pure helpers shared by
  * the server routes and the page: no secrets and no server-only imports here.
  *
  * The payloads below are the ones the separate trading app (tradiersuinew)

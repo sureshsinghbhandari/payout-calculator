@@ -15,7 +15,7 @@ import type { Balances, PreviewCost } from "../tradier-orders-api";
 /**
  * Server-only client for Tradier, for the two accounts the Trading orders
  * page can use:
- *  - "live": the LIVE account "Tradier_Suresh Live" on api.tradier.com (real
+ *  - "live": the LIVE account "Suresh Tradier Live" on api.tradier.com (real
  *    money); settings TRADIER_ACCESS_TOKEN and TRADIER_ACCOUNT_ID;
  *  - "paper": a Tradier sandbox (paper) account on sandbox.tradier.com
  *    (simulated fills, prices 15 minutes delayed); settings
@@ -47,8 +47,8 @@ export interface TradierAccountInfo {
 }
 
 export const TRADIER_ACCOUNTS: Record<TradierAccountKind, TradierAccountInfo> = {
-  live: { baseUrl: "https://api.tradier.com", label: "Tradier_Suresh Live", tokenVar: "TRADIER_ACCESS_TOKEN", accountVar: "TRADIER_ACCOUNT_ID" },
-  paper: { baseUrl: "https://sandbox.tradier.com", label: "Tradier paper (sandbox)", tokenVar: "TRADIER_PAPER_ACCESS_TOKEN", accountVar: "TRADIER_PAPER_ACCOUNT_ID" },
+  live: { baseUrl: "https://api.tradier.com", label: "Suresh Tradier Live", tokenVar: "TRADIER_ACCESS_TOKEN", accountVar: "TRADIER_ACCOUNT_ID" },
+  paper: { baseUrl: "https://sandbox.tradier.com", label: "Suresh Tradier Paper", tokenVar: "TRADIER_PAPER_ACCESS_TOKEN", accountVar: "TRADIER_PAPER_ACCOUNT_ID" },
 };
 
 const READ_TIMEOUT_MS = 10_000;

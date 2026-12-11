@@ -466,8 +466,8 @@ when that app cannot be reached, or when the token is rejected.
 **Settings > Trading orders** (`/admin/trading/orders`) places, watches, edits and cancels
 stock and option orders directly with Tradier, on a **paper (practice) account** (Tradier's
 sandbox, `https://sandbox.tradier.com`: simulated fills, prices 15 minutes delayed, no real
-money) and/or the **real-money account "Tradier_Suresh Live"** (`https://api.tradier.com`).
-With both set up, the page has a **Paper account / LIVE account** switch; each browser tab
+money) and/or the **real-money account "Suresh Tradier Live"** (`https://api.tradier.com`).
+With both set up, the page shows the broker once, **Suresh Tradier**, with a **Live | Paper** switch; each browser tab
 starts on paper, and every confirmation names the account (LIVE in red, paper in green). Orders go from this app's server straight
 to Tradier: nothing passes through the separate trading app, and no order, token or order
 record is sent to it. The browser only talks to this app's own routes
@@ -689,10 +689,10 @@ have no password, so they cannot sign in to the portal.
 | `TRADING_API_URL` | Optional: base address of the separate trading app for the Trading dashboard (no trailing slash), e.g. its ngrok tunnel. |
 | `TRADING_API_TOKEN` | Optional: bearer token for that app's data API, matching its `EOD_EXCEL_API_TOKEN` (or an app key from its `EOD_EXCEL_APP_KEYS`). Secret. |
 | `TRADING_APP_NAME` | Optional: only if you use an app key: this app's name exactly as listed for that key in `EOD_EXCEL_APP_KEYS`. When sent it must match, otherwise the trading app answers 401, so leave it empty with the shared token. |
-| `TRADIER_PAPER_ACCESS_TOKEN` | Optional: Trading orders. The Tradier paper (sandbox) account's access token. Server only. Secret. |
+| `TRADIER_PAPER_ACCESS_TOKEN` | Optional: Trading orders. The paper (sandbox) account's access token ("Suresh Tradier Paper"). Server only. Secret. |
 | `TRADIER_PAPER_ACCOUNT_ID` | Optional: Trading orders. The paper (sandbox) account number; shown on the page masked. Secret. |
 | `TRADIER_ACCESS_TOKEN` | Optional: Trading orders. The LIVE Tradier account's access token (the one the trading app uses; do not regenerate it). Server only. Secret. |
-| `TRADIER_ACCOUNT_ID` | Optional: Trading orders. The Tradier account number ("Tradier_Suresh Live"); shown on the page masked. Secret. |
+| `TRADIER_ACCOUNT_ID` | Optional: Trading orders. The Tradier account number ("Suresh Tradier Live"); shown on the page masked. Secret. |
 
 Set a value with `npx vercel env add NAME production --sensitive` (you type the value),
 then redeploy with `npx vercel deploy --prod`.

@@ -29,7 +29,7 @@ const code = "rounded bg-slate-100 px-1";
  * Settings > Trading orders: places, watches, edits and cancels orders on a
  * Tradier account, straight from this app's server to Tradier; nothing goes
  * through the separate trading app. Two accounts, each optional: a paper
- * (sandbox) account to try things on, and the LIVE account Tradier_Suresh
+ * (sandbox) account to try things on, and the LIVE account Suresh Tradier
  * Live. Master Admin only. Tokens stay on the server; the page gets each
  * account id masked.
  */

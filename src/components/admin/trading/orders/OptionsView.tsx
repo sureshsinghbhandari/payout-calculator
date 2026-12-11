@@ -192,6 +192,12 @@ function Ladder({
     if (spot === null || options.length === 0) return null;
     return options.reduce((best, o) => (Math.abs(o.strike - spot) < Math.abs(best.strike - spot) ? o : best)).symbol;
   }, [options, spot]);
+  /** At the money (the strike nearest spot), out of the money (a call above spot, a put below), or in the money. */
+  const moneyness = (o: ChainOption): "atm" | "otm" | "itm" | null => {
+    if (spot === null) return null;
+    if (o.symbol === nearest) return "atm";
+    return (o.right === "call" ? o.strike > spot : o.strike < spot) ? "otm" : "itm";
+  };
 
   // Bring the strike nearest spot into view once per expiration / side / root.
   useEffect(() => {
@@ -221,7 +227,20 @@ function Ladder({
           {options.map((o) => {
             const mark = marks[o.symbol];
             const isSelected = selected === o.symbol;
-            const tone = mark === "short" ? "bg-red-50" : mark === "long" ? "bg-emerald-50" : isSelected ? "bg-blue-50" : "hover:bg-slate-50";
+            // ATM very light green, OTM very light red, ITM white; a spread's legs and the picked contract are stronger so they still stand out.
+            const money = moneyness(o);
+            const tone =
+              mark === "short"
+                ? "bg-red-200"
+                : mark === "long"
+                  ? "bg-emerald-200"
+                  : isSelected
+                    ? "bg-blue-100"
+                    : money === "atm"
+                      ? "bg-green-100 hover:bg-green-200"
+                      : money === "otm"
+                        ? "bg-red-50 hover:bg-red-100"
+                        : "hover:bg-slate-50";
             return (
               <tr
                 key={o.symbol}
@@ -247,6 +266,19 @@ function Ladder({
           })}
         </tbody>
       </table>
+      {spot !== null && (
+        <p className="sticky bottom-0 flex flex-wrap gap-x-3 gap-y-1 border-t border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600">
+          <span className="flex items-center gap-1">
+            <span className="inline-block h-3 w-3 rounded-sm border border-green-300 bg-green-100" aria-hidden /> ATM
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="inline-block h-3 w-3 rounded-sm border border-red-200 bg-red-50" aria-hidden /> OTM
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="inline-block h-3 w-3 rounded-sm border border-slate-200 bg-white" aria-hidden /> ITM
+          </span>
+        </p>
+      )}
     </div>
   );
 }
