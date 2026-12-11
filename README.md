@@ -461,25 +461,31 @@ set here, the page explains what is missing instead of guessing. Because it depe
 your own machine and tunnel being on, the page also shows a plain message (not a crash)
 when that app cannot be reached, or when the token is rejected.
 
-## Trading orders (Master Admin, LIVE account, optional)
+## Trading orders (Master Admin, paper and LIVE accounts, optional)
 
-**Settings > Trading orders (LIVE)** (`/admin/trading/orders`) places, watches, edits and
-cancels stock and option orders on **one real-money Tradier account, "Tradier_Suresh Live"**,
-directly with Tradier (`https://api.tradier.com`). Orders go from this app's server straight
+**Settings > Trading orders** (`/admin/trading/orders`) places, watches, edits and cancels
+stock and option orders directly with Tradier, on a **paper (practice) account** (Tradier's
+sandbox, `https://sandbox.tradier.com`: simulated fills, prices 15 minutes delayed, no real
+money) and/or the **real-money account "Tradier_Suresh Live"** (`https://api.tradier.com`).
+With both set up, the page has a **Paper account / LIVE account** switch; each browser tab
+starts on paper, and every confirmation names the account (LIVE in red, paper in green). Orders go from this app's server straight
 to Tradier: nothing passes through the separate trading app, and no order, token or order
 record is sent to it. The browser only talks to this app's own routes
 (`src/app/admin/trading/orders/api/*`); the token never reaches the browser.
 
-**Where to put the token and account id.** Two secret settings, never committed:
+**Where to put the tokens and account ids.** Secret settings, never committed:
 
+- `TRADIER_PAPER_ACCESS_TOKEN` and `TRADIER_PAPER_ACCOUNT_ID`: the paper account. Tradier's
+  API settings page (`https://dash.tradier.com/settings/api`) shows a sandbox token and
+  sandbox account number next to the live ones. Optional.
 - `TRADIER_ACCESS_TOKEN`: the live account's access token. Use the token the trading app
   already uses. **Do not regenerate it in Tradier's dashboard**: that would break the
   trading app. If a new token is ever needed, update both apps.
 - `TRADIER_ACCOUNT_ID`: the account number (shown on the page masked, `…1234`).
 
 Locally, put them in `.env.local`. On Vercel:
-`npx vercel env add TRADIER_ACCESS_TOKEN production --sensitive` (and the same for
-`TRADIER_ACCOUNT_ID`), then redeploy. The page also needs the Supabase settings, because it
+`npx vercel env add TRADIER_ACCESS_TOKEN production --sensitive` (and the same for each of
+the others), then redeploy. The page also needs the Supabase settings, because it
 writes an order log there before every order. Until all of these are set, the page says
 what is missing.
 
@@ -493,14 +499,22 @@ What it does:
   return on risk).
 - **Stocks**: quote card and a Buy / Sell ticket, market or limit, with OTO / OTOCO brackets
   (+5% / −5%).
-- **Today's orders**, **Open positions** (marks, unrealised P/L, Close at market) and
-  **Pending orders** (Edit price / duration of a single-leg limit or stop order; Cancel).
+- **Today's orders** (this page's by default): each of this page's orders shows its
+  **P/L** (realised plus open, open contracts at the mid price; a take-profit / stop leg or a
+  later Close from this page counts on the order that opened the position), with **Cancel**
+  while it is working and **Close** while a single-leg fill is still open. A total for the
+  day sits above the table. A close of something opened before today, or a position that
+  expired or was closed outside this page, is marked `*` (that part cannot be priced).
+- **Open positions** (marks, unrealised P/L, Close at market) and **Pending orders** (Edit
+  price / duration of a single-leg limit or stop order; Cancel).
 
-The account is **shared with the trading app's automated strategies**, so:
+The LIVE account is **shared with the trading app's automated strategies**, so (on both
+accounts, the same rules):
 
 - Every order carries a tag starting with `ext-`, and this app keeps its own log of each
   attempt (Supabase document `trading-orders/log.json`, `trading-orders/<env>/log.json`
-  outside production; `src/lib/server/tradier-order-log.ts`). Rows this page placed are
+  outside production; the paper account's in a `paper/` folder beside it;
+  `src/lib/server/tradier-order-log.ts`). Rows this page placed are
   marked "This page"; everything else is "Other / automated". **Edit, Cancel and Close
   are only offered for this page's own rows, and the server refuses them for any other.**
   The log is per data set, so an order placed from a local run counts as "other" in
@@ -509,7 +523,7 @@ The account is **shared with the trading app's automated strategies**, so:
   already holds, the confirmation says so; if it would reduce or flip a position this page
   did not open, it is refused unless the warning is ticked.
 - Nothing acts on its own and there are no bulk actions. Every place, edit and cancel opens
-  a LIVE confirmation that spells the order out, with Tradier's dry run (`preview=true`:
+  a confirmation that spells the order out and names the account, with Tradier's dry run (`preview=true`:
   cost, fees, option requirement) before anything is sent.
 - An intent record is written before an order is sent. If the reply is lost or rate-limited,
   the order is looked up by its tag before anything else is said; it is never resent blindly.
@@ -519,9 +533,10 @@ The account is **shared with the trading app's automated strategies**, so:
   time, backing off on Tradier's rate limits (HTTP 429 or a text "Quota Violation").
 - Every place, edit and cancel is also written to the Audit log (category "Trading orders").
 
-**First use (there is no paper account):** open a ticket of each kind and stop at the
-confirmation: it shows Tradier's dry run, which checks the payload and places nothing. Then,
-with the owner watching, send one small real order (a 1-contract limit buy priced well below
+**First use:** try everything on the paper account first (place, see the P/L, edit, cancel,
+close). On the LIVE account, open a ticket of each kind and stop at the confirmation: it
+shows Tradier's dry run, which checks the payload and places nothing. Then, with the owner
+watching, send one small real order (a 1-contract limit buy priced well below
 the market so it rests), check it shows in Pending orders as "This page", edit its price,
 then cancel it. Only after that, normal use.
 
@@ -674,6 +689,8 @@ have no password, so they cannot sign in to the portal.
 | `TRADING_API_URL` | Optional: base address of the separate trading app for the Trading dashboard (no trailing slash), e.g. its ngrok tunnel. |
 | `TRADING_API_TOKEN` | Optional: bearer token for that app's data API, matching its `EOD_EXCEL_API_TOKEN` (or an app key from its `EOD_EXCEL_APP_KEYS`). Secret. |
 | `TRADING_APP_NAME` | Optional: only if you use an app key: this app's name exactly as listed for that key in `EOD_EXCEL_APP_KEYS`. When sent it must match, otherwise the trading app answers 401, so leave it empty with the shared token. |
+| `TRADIER_PAPER_ACCESS_TOKEN` | Optional: Trading orders. The Tradier paper (sandbox) account's access token. Server only. Secret. |
+| `TRADIER_PAPER_ACCOUNT_ID` | Optional: Trading orders. The paper (sandbox) account number; shown on the page masked. Secret. |
 | `TRADIER_ACCESS_TOKEN` | Optional: Trading orders. The LIVE Tradier account's access token (the one the trading app uses; do not regenerate it). Server only. Secret. |
 | `TRADIER_ACCOUNT_ID` | Optional: Trading orders. The Tradier account number ("Tradier_Suresh Live"); shown on the page masked. Secret. |
 

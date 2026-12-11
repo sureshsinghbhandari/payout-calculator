@@ -8,12 +8,25 @@ import {
   heldWords,
   type OrderDuration,
   type Ticket,
+  type TradierAccountKind,
 } from "@/lib/tradier-orders";
 import { FOREIGN_WARNING, type ActionResponse, type OrderRow, type PreviewResponse, type SubmitResponse } from "@/lib/tradier-orders-api";
-import { callApi, dollars, input, label, liveButton, parseInput, smallButton } from "./client";
+import { accountWord, callApi, confirmButton, dollars, input, label, parseInput, smallButton, withAccount } from "./client";
 
 /** A modal on the native <dialog> (focus stays inside, Escape closes unless a request is in flight). */
-function Modal({ title, busy, onClose, children }: { title: string; busy: boolean; onClose: () => void; children: React.ReactNode }) {
+function Modal({
+  title,
+  account,
+  busy,
+  onClose,
+  children,
+}: {
+  title: string;
+  account: TradierAccountKind;
+  busy: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -35,7 +48,11 @@ function Modal({ title, busy, onClose, children }: { title: string; busy: boolea
         <h2 id={titleId} className="text-base font-semibold">
           {title}
         </h2>
-        <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-red-800">Live</span>
+        {account === "live" ? (
+          <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-red-800">Live</span>
+        ) : (
+          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-emerald-800">Paper</span>
+        )}
       </div>
       <div className="space-y-4 px-5 py-4">{children}</div>
     </dialog>
@@ -122,17 +139,17 @@ type SubmitPhase =
 
 /**
  * Place one ticket: Tradier's dry run first (cost, held contracts), then the
- * order spelled out, then one click on "Send LIVE order". The button is off
+ * order spelled out, then one click on "Send LIVE order" (or "Send paper order"). The button is off
  * while the request is in flight; Tradier's own error text is shown.
  */
-export function SubmitDialog({ ticket, onClose, onDone }: { ticket: Ticket; onClose: () => void; onDone: () => void }) {
+export function SubmitDialog({ account, ticket, onClose, onDone }: { account: TradierAccountKind; ticket: Ticket; onClose: () => void; onDone: () => void }) {
   const [phase, setPhase] = useState<SubmitPhase>({ step: "previewing" });
   const [acknowledged, setAcknowledged] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    void callApi<SubmitResponse>("/orders", { method: "POST", body: { ticket, preview: true } }).then((result) => {
+    void callApi<SubmitResponse>(withAccount("/orders", account), { method: "POST", body: { ticket, preview: true } }).then((result) => {
       if (cancelled) return;
       if (!result.ok) setPhase({ step: "preview-failed", error: result.error });
       else if (result.mode === "preview") setPhase({ step: "ready", preview: result });
@@ -141,11 +158,11 @@ export function SubmitDialog({ ticket, onClose, onDone }: { ticket: Ticket; onCl
     return () => {
       cancelled = true;
     };
-  }, [ticket, attempt]);
+  }, [account, ticket, attempt]);
 
   const send = async (preview: PreviewResponse) => {
     setPhase({ step: "sending", preview });
-    const result = await callApi<SubmitResponse>("/orders", { method: "POST", body: { ticket, preview: false, acknowledgeForeign: acknowledged } });
+    const result = await callApi<SubmitResponse>(withAccount("/orders", account), { method: "POST", body: { ticket, preview: false, acknowledgeForeign: acknowledged } });
     if (result.ok && result.mode === "placed") {
       setPhase({ step: "done", message: result.message });
     } else if (!result.ok) {
@@ -160,7 +177,7 @@ export function SubmitDialog({ ticket, onClose, onDone }: { ticket: Ticket; onCl
   const description = preview?.description;
 
   return (
-    <Modal title="Confirm a LIVE order" busy={busy} onClose={onClose}>
+    <Modal title={`Confirm a ${accountWord(account)} order`} account={account} busy={busy} onClose={onClose}>
       {phase.step === "previewing" && <p className="text-sm text-slate-600">Checking the order with Tradier (dry run, nothing is placed) and reading positions…</p>}
       {phase.step === "preview-failed" && (
         <>
@@ -198,11 +215,11 @@ export function SubmitDialog({ ticket, onClose, onDone }: { ticket: Ticket; onCl
           {(phase.step === "ready" || phase.step === "sending") && (
             <button
               type="button"
-              className={liveButton}
+              className={confirmButton(account)}
               disabled={busy || phase.preview.previewRefused || (phase.preview.foreignBlocked && !acknowledged)}
               onClick={() => void send(phase.preview)}
             >
-              {busy ? "Sending…" : "Send LIVE order"}
+              {busy ? "Sending…" : `Send ${accountWord(account)} order`}
             </button>
           )}
         </div>
@@ -214,7 +231,7 @@ export function SubmitDialog({ ticket, onClose, onDone }: { ticket: Ticket; onCl
 type ActionPhase = { step: "idle" } | { step: "sending" } | { step: "done"; message: string } | { step: "failed"; error: string; unknown: boolean };
 
 /** Change the price (or stop) and duration of one of this page's own single-leg limit / stop orders. */
-export function EditDialog({ row, onClose, onDone }: { row: OrderRow; onClose: () => void; onDone: () => void }) {
+export function EditDialog({ account, row, onClose, onDone }: { account: TradierAccountKind; row: OrderRow; onClose: () => void; onDone: () => void }) {
   const { order } = row;
   const isStop = order.type === "stop";
   const current = isStop ? order.stop : order.price;
@@ -232,14 +249,14 @@ export function EditDialog({ row, onClose, onDone }: { row: OrderRow; onClose: (
 
   const send = async () => {
     setPhase({ step: "sending" });
-    const result = await callApi<ActionResponse>(`/orders/${encodeURIComponent(order.id)}`, { method: "PUT", body: { price: newPrice, duration } });
+    const result = await callApi<ActionResponse>(withAccount(`/orders/${encodeURIComponent(order.id)}`, account), { method: "PUT", body: { price: newPrice, duration } });
     if (result.ok) setPhase({ step: "done", message: result.message });
     else setPhase({ step: "failed", error: result.kind === "network" ? LOST_CONNECTION : result.error, unknown: result.kind === "unknown" || result.kind === "network" });
     onDone();
   };
 
   return (
-    <Modal title={`Edit order ${order.id}`} busy={busy} onClose={onClose}>
+    <Modal title={`Edit order ${order.id}`} account={account} busy={busy} onClose={onClose}>
       <p className="text-sm text-slate-700">
         {row.label}: {order.side?.replace(/_/g, " ")} {order.quantity} ({order.type}). Tradier changes the price (or stop) and duration of a working
         order, not its quantity.
@@ -263,7 +280,7 @@ export function EditDialog({ row, onClose, onDone }: { row: OrderRow; onClose: (
       </div>
       {problems.length === 0 && phase.step !== "done" && (
         <p className="text-base font-semibold leading-snug">
-          Send a real change to your LIVE account: order {order.id} ({row.label}) {what} {current !== null ? dollars(current) : "—"} → {dollars(newPrice)},{" "}
+          {account === "live" ? "Send a real change to your LIVE account" : "Send a change to your paper account"}: order {order.id} ({row.label}) {what} {current !== null ? dollars(current) : "—"} → {dollars(newPrice)},{" "}
           {duration.toUpperCase()}?
         </p>
       )}
@@ -275,8 +292,8 @@ export function EditDialog({ row, onClose, onDone }: { row: OrderRow; onClose: (
           {phase.step === "done" || phase.step === "failed" ? "Close" : "Cancel"}
         </button>
         {(phase.step === "idle" || phase.step === "sending") && (
-          <button type="button" className={liveButton} disabled={busy || problems.length > 0} onClick={() => void send()}>
-            {busy ? "Sending…" : "Send LIVE change"}
+          <button type="button" className={confirmButton(account)} disabled={busy || problems.length > 0} onClick={() => void send()}>
+            {busy ? "Sending…" : `Send ${accountWord(account)} change`}
           </button>
         )}
       </div>
@@ -285,24 +302,24 @@ export function EditDialog({ row, onClose, onDone }: { row: OrderRow; onClose: (
 }
 
 /** Cancel one of this page's own working orders (a bracket's legs go with it). */
-export function CancelDialog({ row, onClose, onDone }: { row: OrderRow; onClose: () => void; onDone: () => void }) {
+export function CancelDialog({ account, row, onClose, onDone }: { account: TradierAccountKind; row: OrderRow; onClose: () => void; onDone: () => void }) {
   const { order } = row;
   const [phase, setPhase] = useState<ActionPhase>({ step: "idle" });
   const busy = phase.step === "sending";
 
   const send = async () => {
     setPhase({ step: "sending" });
-    const result = await callApi<ActionResponse>(`/orders/${encodeURIComponent(order.id)}`, { method: "DELETE" });
+    const result = await callApi<ActionResponse>(withAccount(`/orders/${encodeURIComponent(order.id)}`, account), { method: "DELETE" });
     if (result.ok) setPhase({ step: "done", message: result.message });
     else setPhase({ step: "failed", error: result.kind === "network" ? LOST_CONNECTION : result.error, unknown: result.kind === "unknown" || result.kind === "network" });
     onDone();
   };
 
   return (
-    <Modal title={`Cancel order ${order.id}`} busy={busy} onClose={onClose}>
+    <Modal title={`Cancel order ${order.id}`} account={account} busy={busy} onClose={onClose}>
       {phase.step !== "done" && (
         <p className="text-base font-semibold leading-snug">
-          Cancel order {order.id} on your LIVE account: {row.label}
+          Cancel order {order.id} on your {account === "live" ? "LIVE" : "paper"} account: {row.label}
           {order.legs.length > 0 ? ` (the whole ticket: all ${order.legs.length} legs)` : ""}?
         </p>
       )}
@@ -313,8 +330,8 @@ export function CancelDialog({ row, onClose, onDone }: { row: OrderRow; onClose:
           {phase.step === "idle" ? "Keep it" : "Close"}
         </button>
         {(phase.step === "idle" || phase.step === "sending") && (
-          <button type="button" className={liveButton} disabled={busy} onClick={() => void send()}>
-            {busy ? "Cancelling…" : "Cancel LIVE order"}
+          <button type="button" className={confirmButton(account)} disabled={busy} onClick={() => void send()}>
+            {busy ? "Cancelling…" : `Cancel ${accountWord(account)} order`}
           </button>
         )}
       </div>

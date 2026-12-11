@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { StoreConflictError, StoreError, get, isObjectStoreConfigured, put } from "./object-store";
 import { APP_ENV, IS_PRODUCTION_DATA } from "./app-env";
-import { isFinalStatus, multilegNetFill, ownedPart, sideSign, type BrokerOrder, type Position } from "../tradier-orders";
+import { isFinalStatus, multilegNetFill, ownedPart, sideSign, type BrokerOrder, type Position, type TradierAccountKind } from "../tradier-orders";
 
 /**
  * This app's own record of every order attempt on the Tradier account (one
@@ -17,9 +17,15 @@ import { isFinalStatus, multilegNetFill, ownedPart, sideSign, type BrokerOrder, 
  *    added (buys +, sells −). Each fill is added exactly once (`applied`).
  *    It is trimmed to what the account really holds, so a position closed or
  *    expired elsewhere stops counting as this page's.
+ *  - The LIVE and the paper account each have their own log, so a paper
+ *    order never counts as this page's on the live account (or the reverse).
  */
 
-export const ORDER_LOG_PATH = IS_PRODUCTION_DATA ? "trading-orders/log.json" : `trading-orders/${APP_ENV}/log.json`;
+/** Where an account's log is kept (per data set, like the app's other documents). */
+export function orderLogPath(account: TradierAccountKind): string {
+  const folder = account === "live" ? "" : "paper/";
+  return IS_PRODUCTION_DATA ? `trading-orders/${folder}log.json` : `trading-orders/${APP_ENV}/${folder}log.json`;
+}
 
 const MAX_ENTRIES = 600;
 const WRITE_ATTEMPTS = 5;
@@ -94,9 +100,9 @@ function parseLog(text: string): OrderLog {
 }
 
 /** The log and its version. Throws when storage is not set up or cannot be read (an unknown log is never treated as empty). */
-export async function readOrderLog(): Promise<{ log: OrderLog; version: string | null }> {
+export async function readOrderLog(account: TradierAccountKind): Promise<{ log: OrderLog; version: string | null }> {
   if (!isOrderLogConfigured()) throw new StoreError("The order log needs storage (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY).");
-  const result = await get(ORDER_LOG_PATH, { access: "private", useCache: false });
+  const result = await get(orderLogPath(account), { access: "private", useCache: false });
   if (!result) return { log: emptyLog(), version: null };
   const text = await new Response(result.stream).text();
   return { log: parseLog(text), version: result.blob.etag };
@@ -130,13 +136,13 @@ function prune(log: OrderLog): void {
  * Read, change, write only if unchanged since the read (retried on a
  * conflict). `change` returns false when it changed nothing, so nothing is written.
  */
-async function mutate(change: (log: OrderLog) => boolean): Promise<OrderLog> {
+async function mutate(account: TradierAccountKind, change: (log: OrderLog) => boolean): Promise<OrderLog> {
   for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
-    const { log, version } = await readOrderLog();
+    const { log, version } = await readOrderLog(account);
     if (!change(log)) return log;
     prune(log);
     try {
-      await put(ORDER_LOG_PATH, JSON.stringify(log), {
+      await put(orderLogPath(account), JSON.stringify(log), {
         access: "private",
         addRandomSuffix: false,
         contentType: "application/json",
@@ -154,7 +160,7 @@ async function mutate(change: (log: OrderLog) => boolean): Promise<OrderLog> {
 export type NewLogEntry = Pick<OrderLogEntry, "by" | "action" | "kind" | "tag" | "description" | "params" | "symbols" | "orderId" | "status" | "error">;
 
 /** Writes an entry (the intent record, before anything is sent). Throws if it cannot be saved: then nothing may be sent. */
-export async function addLogEntry(input: NewLogEntry): Promise<OrderLogEntry> {
+export async function addLogEntry(account: TradierAccountKind, input: NewLogEntry): Promise<OrderLogEntry> {
   const now = new Date().toISOString();
   const entry: OrderLogEntry = {
     ...input,
@@ -165,15 +171,15 @@ export async function addLogEntry(input: NewLogEntry): Promise<OrderLogEntry> {
     applied: {},
     updatedAt: now,
   };
-  await mutate((log) => {
+  await mutate(account, (log) => {
     log.entries.push(entry);
     return true;
   });
   return entry;
 }
 
-export async function updateLogEntry(id: string, patch: Partial<Pick<OrderLogEntry, "orderId" | "status" | "error">>): Promise<void> {
-  await mutate((log) => {
+export async function updateLogEntry(account: TradierAccountKind, id: string, patch: Partial<Pick<OrderLogEntry, "orderId" | "status" | "error">>): Promise<void> {
+  await mutate(account, (log) => {
     const entry = log.entries.find((e) => e.id === id);
     if (!entry) return false;
     Object.assign(entry, patch, { updatedAt: new Date().toISOString() });
@@ -213,8 +219,8 @@ function fillPriceOf(order: BrokerOrder): number | null {
  * ledger to the positions actually held (only when `positions` is a real
  * read). Writes only when something changed.
  */
-export async function reconcileOrderLog(orders: BrokerOrder[], positions: Position[] | null): Promise<OrderLog> {
-  return mutate((log) => {
+export async function reconcileOrderLog(account: TradierAccountKind, orders: BrokerOrder[], positions: Position[] | null): Promise<OrderLog> {
+  return mutate(account, (log) => {
     const before = JSON.stringify(log);
     const now = new Date().toISOString();
     const byTag = new Map(orders.filter((o) => o.tag).map((o) => [o.tag as string, o]));

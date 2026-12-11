@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { isOptionSymbol, isPendingStatus, sideWords, type Ownership } from "@/lib/tradier-orders";
+import { DESCRIPTION_HEAD_RE, isOptionSymbol, isPendingStatus, sideWords, type Ownership } from "@/lib/tradier-orders";
 import type { AttemptRow, OrderRow, PositionRow } from "@/lib/tradier-orders-api";
 import { card, clock, dollars, pnlTone, price, signedDollars, smallButton, toggle } from "./client";
 
@@ -56,22 +56,59 @@ function fillText(row: OrderRow): string | null {
   return fill ? `@ ${price(fill)}` : null;
 }
 
-/** Today's orders: every order on the account today, marked as this page's or another's, plus this page's attempts Tradier never listed. */
+/** P/L of one of this page's own orders: realised plus open (at the mid price), or where it is counted for a closing order. */
+function PnlCell({ row }: { row: OrderRow }) {
+  const pnl = row.pnl;
+  if (!row.own || !pnl || !pnl.filled) return <span className="text-slate-400">—</span>;
+  if (pnl.closes.length > 0 && pnl.openQuantity === 0 && pnl.realized === 0) {
+    return <span className="text-xs text-slate-500">Counted on order {pnl.closes.join(", ")}</span>;
+  }
+  const total = pnl.unrealized === null ? null : pnl.realized + pnl.unrealized;
+  const note = pnl.incomplete
+    ? "Part of this order could not be priced: a fill without a price, a close of something opened before today, or a position closed outside this page (e.g. expired)."
+    : undefined;
+  return (
+    <div title={note}>
+      <span className={`font-semibold tabular-nums ${pnlTone(total ?? pnl.realized)}`}>
+        {total === null ? `${signedDollars(pnl.realized)} + ?` : signedDollars(total)}
+        {pnl.incomplete ? " *" : ""}
+      </span>
+      <span className="block text-xs text-slate-500">
+        {pnl.openQuantity > 0 ? `${pnl.openQuantity} open${pnl.unrealized === null ? ", no mark yet" : ""}` : "closed"}
+        {pnl.openQuantity > 0 && pnl.realized !== 0 ? ` · realised ${signedDollars(pnl.realized)}` : ""}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Today's orders: every order on the account today, marked as this page's or
+ * another's, plus this page's attempts Tradier never listed. This page's own
+ * orders show their P/L, a Cancel button while working and a Close button
+ * while a single-leg fill is still open.
+ */
 export function TodaysOrders({
   orders,
   attempts,
   error,
   logError,
+  onCancel,
+  onClose,
 }: {
   orders: OrderRow[] | null;
   attempts: AttemptRow[];
   error: string | null;
   logError: string | null;
+  onCancel: (row: OrderRow) => void;
+  onClose: (row: OrderRow) => void;
 }) {
   const [show, setShow] = useState<"mine" | "all">("mine");
   const all = orders ?? [];
   const mine = all.filter((row) => row.own);
   const rows = show === "mine" ? mine : all;
+  const priced = mine.filter((row) => row.pnl?.filled);
+  const realized = priced.reduce((sum, row) => sum + (row.pnl?.realized ?? 0), 0);
+  const open = priced.some((row) => row.pnl?.unrealized === null) ? null : priced.reduce((sum, row) => sum + (row.pnl?.unrealized ?? 0), 0);
   return (
     <section className={card} aria-labelledby="todays-orders">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -87,6 +124,16 @@ export function TodaysOrders({
           </button>
         </div>
       </div>
+      {priced.length > 0 && (
+        <p className="mb-3 text-sm text-slate-600">
+          This page&apos;s P/L today:{" "}
+          <span className={`font-semibold ${pnlTone(open === null ? realized : realized + open)}`}>
+            {open === null ? `${signedDollars(realized)} + ?` : signedDollars(realized + open)}
+          </span>{" "}
+          (realised <span className={pnlTone(realized)}>{signedDollars(realized)}</span>, open{" "}
+          <span className={pnlTone(open)}>{open === null ? "no mark yet" : signedDollars(open)}</span>). Open contracts are valued at the mid price.
+        </p>
+      )}
       <StaleNote error={error} hasData={orders !== null} />
       {logError && <p className="mb-3 text-sm text-amber-800">{logError}</p>}
       {rows.length === 0 && attempts.length === 0 ? (
@@ -100,11 +147,14 @@ export function TodaysOrders({
                 <th className={th}>Contract</th>
                 <th className={th}>Side</th>
                 <th className={th}>Qty</th>
-                <th className={th}>Class</th>
                 <th className={th}>Status</th>
+                <th className={th}>P/L</th>
+                <th className={th}>
+                  <span className="sr-only">Actions</span>
+                </th>
+                <th className={th}>Owner</th>
                 <th className={th}>Order id</th>
                 <th className={th}>Tag</th>
-                <th className={th}>Owner</th>
                 <th className={th}>Error</th>
               </tr>
             </thead>
@@ -112,17 +162,19 @@ export function TodaysOrders({
               {attempts.map((attempt) => (
                 <tr key={`attempt-${attempt.id}`} className="bg-amber-50/40">
                   <td className={td}>{clock(attempt.at)}</td>
-                  <td className={`${td} whitespace-normal`} colSpan={4}>
-                    {attempt.description.replace(/^Send a real \w+ order to your LIVE account: /, "").replace(/\?$/, "")}
+                  <td className={`${td} whitespace-normal`} colSpan={3}>
+                    {attempt.description.replace(DESCRIPTION_HEAD_RE, "").replace(/\?$/, "")}
                   </td>
                   <td className={td}>
                     <StatusText status={attempt.status} />
                   </td>
                   <td className={td}>—</td>
-                  <td className={`${td} font-mono text-xs`}>{attempt.tag ?? "—"}</td>
+                  <td className={td} />
                   <td className={td}>
                     <OwnerBadge ownership="own" />
                   </td>
+                  <td className={td}>—</td>
+                  <td className={`${td} font-mono text-xs`}>{attempt.tag ?? "—"}</td>
                   <td className={`${td} whitespace-normal text-red-700`}>{attempt.error ?? ""}</td>
                 </tr>
               ))}
@@ -132,21 +184,42 @@ export function TodaysOrders({
                   <td className={`${td} whitespace-normal`}>{row.label}</td>
                   <td className={td}>{sideText(row)}</td>
                   <td className={`${td} tabular-nums`}>{row.order.quantity ?? "—"}</td>
-                  <td className={td}>{row.order.class}</td>
                   <td className={td}>
                     <StatusText status={row.order.status} /> <span className="text-xs text-slate-500">{fillText(row)}</span>
                   </td>
-                  <td className={`${td} tabular-nums`}>{row.order.id}</td>
-                  <td className={`${td} font-mono text-xs`}>{row.order.tag ?? "—"}</td>
+                  <td className={td}>
+                    <PnlCell row={row} />
+                  </td>
+                  <td className={td}>
+                    {row.own && (
+                      <div className="flex items-center gap-1.5">
+                        {isPendingStatus(row.order.status) && (
+                          <button type="button" className={smallButton} onClick={() => onCancel(row)}>
+                            Cancel
+                          </button>
+                        )}
+                        {row.closable && (
+                          <button type="button" className={smallButton} onClick={() => onClose(row)}>
+                            Close {Math.abs(row.closable.quantity)}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
                   <td className={td}>
                     <OwnerBadge ownership={row.own ? "own" : "other"} />
                   </td>
+                  <td className={`${td} tabular-nums`}>{row.order.id}</td>
+                  <td className={`${td} font-mono text-xs`}>{row.order.tag ?? "—"}</td>
                   <td className={`${td} whitespace-normal text-red-700`}>{row.order.reason ?? ""}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+      {mine.some((row) => row.own && row.order.class === "multileg" && (row.pnl?.openQuantity ?? 0) > 0) && (
+        <p className="mt-2 text-xs text-slate-500">Spreads have no Close button here: close their legs from Open positions below.</p>
       )}
     </section>
   );

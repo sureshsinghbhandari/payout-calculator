@@ -544,7 +544,7 @@ export function OptionsView({
                 </button>
               </div>
               <Problems items={[...baseProblems, ...otocoProblems]} />
-              <p className="text-xs text-slate-500">Buy is a plain order with no take-profit or stop. Every button opens a LIVE confirmation first.</p>
+              <p className="text-xs text-slate-500">Buy is a plain order with no take-profit or stop. Every button opens a confirmation first.</p>
             </div>
           ) : (
             <div className="space-y-3">

@@ -8,19 +8,26 @@ import {
   type OrderParams,
   type Position,
   type Quote,
+  type TradierAccountKind,
 } from "../tradier-orders";
 import type { Balances, PreviewCost } from "../tradier-orders-api";
 
 /**
- * Server-only client for Tradier's LIVE API, for the one account the Trading
- * orders page trades ("Tradier_Suresh Live"). The browser never talks to
- * Tradier and never sees the token: it calls this app's own routes
- * (src/app/admin/trading/orders/api/*), which call this.
+ * Server-only client for Tradier, for the two accounts the Trading orders
+ * page can use:
+ *  - "live": the LIVE account "Tradier_Suresh Live" on api.tradier.com (real
+ *    money); settings TRADIER_ACCESS_TOKEN and TRADIER_ACCOUNT_ID;
+ *  - "paper": a Tradier sandbox (paper) account on sandbox.tradier.com
+ *    (simulated fills, prices 15 minutes delayed); settings
+ *    TRADIER_PAPER_ACCESS_TOKEN and TRADIER_PAPER_ACCOUNT_ID.
+ * Every function names its account; nothing defaults to live. The browser
+ * never talks to Tradier and never sees a token: it calls this app's own
+ * routes (src/app/admin/trading/orders/api/*), which call this.
  *
- * Settings: TRADIER_ACCESS_TOKEN and TRADIER_ACCOUNT_ID (secret; never logged,
- * never put in a URL, never shown; the account id appears on screen masked).
- * Do not regenerate the token in Tradier's dashboard: the separate trading app
- * uses the same account's token.
+ * Settings are secret: never logged, never put in a URL, never shown (the
+ * account id appears on screen masked). Do not regenerate the live token in
+ * Tradier's dashboard without also giving it to the separate trading app,
+ * which uses the same account's token.
  *
  * Every reply is checked the way Tradier needs (learned in real trading):
  *  - a refusal can come back as HTTP 200 with {"errors":{"error":[...]}};
@@ -28,12 +35,21 @@ import type { Balances, PreviewCost } from "../tradier-orders-api";
  *  - a flat account answers {"positions":"null"}, and a single position or
  *    order comes as an object instead of an array;
  *  - a read that fails is unknown, never empty: callers get ok:false, never [].
- * The token is shared with that app's automated strategies, so on a rate
+ * The live token is shared with that app's automated strategies, so on a rate
  * limit this instance backs off (seconds, growing) before asking again.
  */
 
-export const TRADIER_BASE_URL = "https://api.tradier.com";
-export const TRADIER_ACCOUNT_LABEL = "Tradier_Suresh Live";
+export interface TradierAccountInfo {
+  baseUrl: string;
+  label: string;
+  tokenVar: string;
+  accountVar: string;
+}
+
+export const TRADIER_ACCOUNTS: Record<TradierAccountKind, TradierAccountInfo> = {
+  live: { baseUrl: "https://api.tradier.com", label: "Tradier_Suresh Live", tokenVar: "TRADIER_ACCESS_TOKEN", accountVar: "TRADIER_ACCOUNT_ID" },
+  paper: { baseUrl: "https://sandbox.tradier.com", label: "Tradier paper (sandbox)", tokenVar: "TRADIER_PAPER_ACCESS_TOKEN", accountVar: "TRADIER_PAPER_ACCOUNT_ID" },
+};
 
 const READ_TIMEOUT_MS = 10_000;
 const ORDER_TIMEOUT_MS = 15_000;
@@ -47,55 +63,64 @@ export type TradierFailureKind = "not-configured" | "rate-limit" | "refused" | "
 export type TradierFailure = { ok: false; kind: TradierFailureKind; error: string; status: number | null; retryAfterMs?: number; notSent?: true };
 export type TradierResult<T> = { ok: true; value: T } | TradierFailure;
 
-function readConfig(): { token: string; accountId: string } | null {
-  const token = process.env.TRADIER_ACCESS_TOKEN?.trim();
-  const accountId = process.env.TRADIER_ACCOUNT_ID?.trim();
-  return token && accountId ? { token, accountId } : null;
+function readConfig(account: TradierAccountKind): { token: string; accountId: string; baseUrl: string } | null {
+  const info = TRADIER_ACCOUNTS[account];
+  const token = process.env[info.tokenVar]?.trim();
+  const accountId = process.env[info.accountVar]?.trim();
+  return token && accountId ? { token, accountId, baseUrl: info.baseUrl } : null;
 }
 
-export function isTradierConfigured(): boolean {
-  return readConfig() !== null;
+export function isTradierConfigured(account: TradierAccountKind): boolean {
+  return readConfig(account) !== null;
 }
 
 /** The account id as the page may show it: "…1234". */
-export function maskedTradierAccount(): string {
-  return maskAccountId(readConfig()?.accountId);
+export function maskedTradierAccount(account: TradierAccountKind): string {
+  return maskAccountId(readConfig(account)?.accountId);
 }
 
-const NOT_CONFIGURED: TradierFailure = {
-  ok: false,
-  kind: "not-configured",
-  error: "Trading orders are not set up: TRADIER_ACCESS_TOKEN and TRADIER_ACCOUNT_ID are not both set.",
-  status: null,
-  notSent: true,
-};
+export function notConfiguredMessage(account: TradierAccountKind): string {
+  const info = TRADIER_ACCOUNTS[account];
+  return `The ${account === "live" ? "LIVE" : "paper"} account is not set up: ${info.tokenVar} and ${info.accountVar} are not both set.`;
+}
 
-// ---------------------------------------------------------------- Rate-limit backoff (per server instance)
+function notConfigured(account: TradierAccountKind): TradierFailure {
+  return { ok: false, kind: "not-configured", error: notConfiguredMessage(account), status: null, notSent: true };
+}
+
+// ---------------------------------------------------------------- Rate-limit backoff (per server instance, per account)
 
 /** Market data, account reads and order writes are backed off separately. */
 export type TradierLane = "market" | "account" | "trade";
 
-const backoff: Record<TradierLane, { until: number; delay: number }> = {
-  market: { until: 0, delay: 0 },
-  account: { until: 0, delay: 0 },
-  trade: { until: 0, delay: 0 },
-};
+const backoff = new Map<string, { until: number; delay: number }>();
 
-function noteRateLimit(lane: TradierLane): number {
-  const state = backoff[lane];
+function backoffState(account: TradierAccountKind, lane: TradierLane): { until: number; delay: number } {
+  const key = `${account}:${lane}`;
+  let state = backoff.get(key);
+  if (!state) {
+    state = { until: 0, delay: 0 };
+    backoff.set(key, state);
+  }
+  return state;
+}
+
+function noteRateLimit(account: TradierAccountKind, lane: TradierLane): number {
+  const state = backoffState(account, lane);
   state.delay = Math.min(Math.max(state.delay * 2, 2_000), 60_000);
   state.until = Date.now() + state.delay;
   return state.delay;
 }
 
-function noteSuccess(lane: TradierLane): void {
-  backoff[lane].delay = 0;
-  backoff[lane].until = 0;
+function noteSuccess(account: TradierAccountKind, lane: TradierLane): void {
+  const state = backoffState(account, lane);
+  state.delay = 0;
+  state.until = 0;
 }
 
 /** For tests: forget any backoff. */
 export function resetTradierBackoff(): void {
-  for (const lane of Object.keys(backoff) as TradierLane[]) noteSuccess(lane);
+  backoff.clear();
 }
 
 // ---------------------------------------------------------------- Request
@@ -118,11 +143,18 @@ interface RequestOptions {
   timeoutMs?: number;
 }
 
-async function request(lane: TradierLane, method: "GET" | "POST" | "PUT" | "DELETE", path: string, options: RequestOptions = {}): Promise<TradierResult<Record<string, unknown>>> {
-  const config = readConfig();
-  if (!config) return NOT_CONFIGURED;
+async function request(
+  account: TradierAccountKind,
+  lane: TradierLane,
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  path: string,
+  options: RequestOptions = {},
+): Promise<TradierResult<Record<string, unknown>>> {
+  const config = readConfig(account);
+  if (!config) return notConfigured(account);
+  const tokenVar = TRADIER_ACCOUNTS[account].tokenVar;
 
-  const wait = backoff[lane].until - Date.now();
+  const wait = backoffState(account, lane).until - Date.now();
   if (wait > 0) {
     return { ok: false, kind: "rate-limit", error: `Tradier is rate-limiting this account; waiting ${Math.ceil(wait / 1000)} s before asking again.`, status: 429, retryAfterMs: wait, notSent: true };
   }
@@ -138,7 +170,7 @@ async function request(lane: TradierLane, method: "GET" | "POST" | "PUT" | "DELE
 
   let response: Response;
   try {
-    response = await fetch(`${TRADIER_BASE_URL}${resolvedPath}${query}`, {
+    response = await fetch(`${config.baseUrl}${resolvedPath}${query}`, {
       method,
       headers,
       body,
@@ -148,7 +180,7 @@ async function request(lane: TradierLane, method: "GET" | "POST" | "PUT" | "DELE
   } catch (error) {
     const name = error instanceof Error ? error.name : "Error";
     // Only the error's name is logged: never the headers (token) or the account id.
-    console.error(`Tradier ${method} ${path} failed: ${name}`);
+    console.error(`Tradier (${account}) ${method} ${path} failed: ${name}`);
     if (name === "TimeoutError" || name === "AbortError") {
       return { ok: false, kind: "timeout", error: "Tradier did not answer in time.", status: null };
     }
@@ -157,7 +189,7 @@ async function request(lane: TradierLane, method: "GET" | "POST" | "PUT" | "DELE
 
   const text = await response.text();
   if (response.status === 429 || /quota violation/i.test(text)) {
-    const delay = noteRateLimit(lane);
+    const delay = noteRateLimit(account, lane);
     return { ok: false, kind: "rate-limit", error: "Tradier is rate-limiting this account right now. Try again in a few seconds.", status: response.status, retryAfterMs: delay };
   }
 
@@ -168,8 +200,8 @@ async function request(lane: TradierLane, method: "GET" | "POST" | "PUT" | "DELE
     json = null;
   }
   if (!json || typeof json !== "object") {
-    console.error(`Tradier ${method} ${path} sent a non-JSON reply (status ${response.status}): ${scrub(text.slice(0, 200), config.accountId)}`);
-    if (response.status === 401) return { ok: false, kind: "refused", error: "Tradier rejected the access token (TRADIER_ACCESS_TOKEN).", status: 401 };
+    console.error(`Tradier (${account}) ${method} ${path} sent a non-JSON reply (status ${response.status}): ${scrub(text.slice(0, 200), config.accountId)}`);
+    if (response.status === 401) return { ok: false, kind: "refused", error: `Tradier rejected the access token (${tokenVar}).`, status: 401 };
     const plain = text.trim() && text.length < 300 && !/<html/i.test(text) ? `: ${scrub(text.trim(), config.accountId)}` : "";
     return { ok: false, kind: response.ok ? "bad-reply" : "refused", error: `Tradier sent an unexpected reply (status ${response.status})${plain}`, status: response.status };
   }
@@ -183,14 +215,14 @@ async function request(lane: TradierLane, method: "GET" | "POST" | "PUT" | "DELE
     const fault = (record.fault as { faultstring?: unknown } | undefined)?.faultstring;
     const message =
       response.status === 401
-        ? "Tradier rejected the access token (TRADIER_ACCESS_TOKEN)."
+        ? `Tradier rejected the access token (${tokenVar}).`
         : typeof fault === "string" && fault
           ? scrub(fault, config.accountId)
           : `Tradier refused the request (status ${response.status}).`;
     return { ok: false, kind: "refused", error: message, status: response.status };
   }
 
-  noteSuccess(lane);
+  noteSuccess(account, lane);
   return { ok: true, value: record };
 }
 
@@ -293,8 +325,8 @@ export function toBrokerOrder(raw: Record<string, unknown>): BrokerOrder {
 // ---------------------------------------------------------------- Market data
 
 /** Expiration dates (YYYY-MM-DD) of a symbol's options, all roots included. A symbol without options gives []. */
-export async function getExpirations(symbol: string): Promise<TradierResult<string[]>> {
-  const result = await request("market", "GET", "/v1/markets/options/expirations", { query: { symbol, includeAllRoots: "true" } });
+export async function getExpirations(account: TradierAccountKind, symbol: string): Promise<TradierResult<string[]>> {
+  const result = await request(account, "market", "GET", "/v1/markets/options/expirations", { query: { symbol, includeAllRoots: "true" } });
   if (!result.ok) return result;
   if (!("expirations" in result.value)) return badReply("expirations");
   const expirations = result.value.expirations as { date?: unknown } | null | string;
@@ -303,8 +335,8 @@ export async function getExpirations(symbol: string): Promise<TradierResult<stri
 }
 
 /** One expiration's chain with greeks (both sides). */
-export async function getChain(symbol: string, expiration: string): Promise<TradierResult<ChainOption[]>> {
-  const result = await request("market", "GET", "/v1/markets/options/chains", { query: { symbol, expiration, greeks: "true" } });
+export async function getChain(account: TradierAccountKind, symbol: string, expiration: string): Promise<TradierResult<ChainOption[]>> {
+  const result = await request(account, "market", "GET", "/v1/markets/options/chains", { query: { symbol, expiration, greeks: "true" } });
   if (!result.ok) return result;
   if (!("options" in result.value)) return badReply("option chain");
   const options = result.value.options as { option?: unknown } | null | string;
@@ -313,14 +345,14 @@ export async function getChain(symbol: string, expiration: string): Promise<Trad
 }
 
 /** Quotes for stocks, indexes or OCC option symbols (a long list goes as a form POST). Unknown symbols are left out. */
-export async function getQuotes(symbols: string[]): Promise<TradierResult<Quote[]>> {
+export async function getQuotes(account: TradierAccountKind, symbols: string[]): Promise<TradierResult<Quote[]>> {
   const unique = [...new Set(symbols.filter(Boolean))];
   if (unique.length === 0) return { ok: true, value: [] };
   const joined = unique.join(",");
   const result =
     unique.length > 30
-      ? await request("market", "POST", "/v1/markets/quotes", { form: { symbols: joined } })
-      : await request("market", "GET", "/v1/markets/quotes", { query: { symbols: joined } });
+      ? await request(account, "market", "POST", "/v1/markets/quotes", { form: { symbols: joined } })
+      : await request(account, "market", "GET", "/v1/markets/quotes", { query: { symbols: joined } });
   if (!result.ok) return result;
   if (!("quotes" in result.value)) return badReply("quotes");
   const quotes = result.value.quotes as { quote?: unknown } | null | string;
@@ -332,8 +364,8 @@ export async function getQuotes(symbols: string[]): Promise<TradierResult<Quote[
 
 export type TradierBalances = Balances;
 
-export async function getBalances(): Promise<TradierResult<TradierBalances>> {
-  const result = await request("account", "GET", "/v1/accounts/{account}/balances");
+export async function getBalances(account: TradierAccountKind): Promise<TradierResult<TradierBalances>> {
+  const result = await request(account, "account", "GET", "/v1/accounts/{account}/balances");
   if (!result.ok) return result;
   const balances = result.value.balances as Record<string, Record<string, unknown> | unknown> | undefined;
   if (!balances || typeof balances !== "object") return badReply("balances");
@@ -349,8 +381,8 @@ export async function getBalances(): Promise<TradierResult<TradierBalances>> {
 }
 
 /** Every position. A flat account is [] only when Tradier says so ("null"); a failed read is ok:false. */
-export async function getPositions(): Promise<TradierResult<Position[]>> {
-  const result = await request("account", "GET", "/v1/accounts/{account}/positions");
+export async function getPositions(account: TradierAccountKind): Promise<TradierResult<Position[]>> {
+  const result = await request(account, "account", "GET", "/v1/accounts/{account}/positions");
   if (!result.ok) return result;
   if (!("positions" in result.value)) return badReply("positions");
   const positions = result.value.positions as { position?: unknown } | null | string;
@@ -360,10 +392,10 @@ export async function getPositions(): Promise<TradierResult<Position[]>> {
 }
 
 /** Today's orders, tags included, read in pages (oldest first) until a short page. Any failed page fails the whole read. */
-export async function listOrders(): Promise<TradierResult<BrokerOrder[]>> {
+export async function listOrders(account: TradierAccountKind): Promise<TradierResult<BrokerOrder[]>> {
   const all: BrokerOrder[] = [];
   for (let page = 1; page <= MAX_ORDER_PAGES; page++) {
-    const result = await request("account", "GET", "/v1/accounts/{account}/orders", {
+    const result = await request(account, "account", "GET", "/v1/accounts/{account}/orders", {
       query: { includeTags: "true", limit: String(ORDER_PAGE_SIZE), page: String(page) },
     });
     if (!result.ok) return result;
@@ -376,8 +408,8 @@ export async function listOrders(): Promise<TradierResult<BrokerOrder[]>> {
   return { ok: true, value: all };
 }
 
-export async function getOrder(id: string): Promise<TradierResult<BrokerOrder>> {
-  const result = await request("account", "GET", `/v1/accounts/{account}/orders/${encodeURIComponent(id)}`, { query: { includeTags: "true" } });
+export async function getOrder(account: TradierAccountKind, id: string): Promise<TradierResult<BrokerOrder>> {
+  const result = await request(account, "account", "GET", `/v1/accounts/{account}/orders/${encodeURIComponent(id)}`, { query: { includeTags: "true" } });
   if (!result.ok) return result;
   const order = result.value.order;
   if (!order || typeof order !== "object") return badReply("order");
@@ -389,8 +421,8 @@ export async function getOrder(id: string): Promise<TradierResult<BrokerOrder>> 
 /** What Tradier's dry run says an order costs; nothing is placed. */
 export type OrderPreview = PreviewCost;
 
-export async function previewOrder(params: OrderParams): Promise<TradierResult<OrderPreview>> {
-  const result = await request("trade", "POST", "/v1/accounts/{account}/orders", { form: { ...params, preview: "true" }, timeoutMs: ORDER_TIMEOUT_MS });
+export async function previewOrder(account: TradierAccountKind, params: OrderParams): Promise<TradierResult<OrderPreview>> {
+  const result = await request(account, "trade", "POST", "/v1/accounts/{account}/orders", { form: { ...params, preview: "true" }, timeoutMs: ORDER_TIMEOUT_MS });
   if (!result.ok) return result;
   const order = result.value.order as Record<string, unknown> | undefined;
   if (!order || typeof order !== "object") return badReply("preview");
@@ -411,8 +443,8 @@ export async function previewOrder(params: OrderParams): Promise<TradierResult<O
 }
 
 /** Places an order. ok:false with kind "timeout", "unreachable", "bad-reply" or "rate-limit" means the outcome must be looked up by tag. */
-export async function placeOrder(params: OrderParams): Promise<TradierResult<{ id: string; status: string | null }>> {
-  const result = await request("trade", "POST", "/v1/accounts/{account}/orders", { form: params, timeoutMs: ORDER_TIMEOUT_MS });
+export async function placeOrder(account: TradierAccountKind, params: OrderParams): Promise<TradierResult<{ id: string; status: string | null }>> {
+  const result = await request(account, "trade", "POST", "/v1/accounts/{account}/orders", { form: params, timeoutMs: ORDER_TIMEOUT_MS });
   if (!result.ok) return result;
   const order = result.value.order as Record<string, unknown> | undefined;
   const id = order ? str(order.id) : null;
@@ -420,14 +452,14 @@ export async function placeOrder(params: OrderParams): Promise<TradierResult<{ i
   return { ok: true, value: { id, status: str(order?.status) } };
 }
 
-export async function modifyOrder(id: string, params: OrderParams): Promise<TradierResult<{ status: string | null }>> {
-  const result = await request("trade", "PUT", `/v1/accounts/{account}/orders/${encodeURIComponent(id)}`, { form: params, timeoutMs: ORDER_TIMEOUT_MS });
+export async function modifyOrder(account: TradierAccountKind, id: string, params: OrderParams): Promise<TradierResult<{ status: string | null }>> {
+  const result = await request(account, "trade", "PUT", `/v1/accounts/{account}/orders/${encodeURIComponent(id)}`, { form: params, timeoutMs: ORDER_TIMEOUT_MS });
   if (!result.ok) return result;
   return { ok: true, value: { status: str((result.value.order as Record<string, unknown> | undefined)?.status) } };
 }
 
-export async function cancelOrder(id: string): Promise<TradierResult<{ status: string | null }>> {
-  const result = await request("trade", "DELETE", `/v1/accounts/{account}/orders/${encodeURIComponent(id)}`, { timeoutMs: ORDER_TIMEOUT_MS });
+export async function cancelOrder(account: TradierAccountKind, id: string): Promise<TradierResult<{ status: string | null }>> {
+  const result = await request(account, "trade", "DELETE", `/v1/accounts/{account}/orders/${encodeURIComponent(id)}`, { timeoutMs: ORDER_TIMEOUT_MS });
   if (!result.ok) return result;
   return { ok: true, value: { status: str((result.value.order as Record<string, unknown> | undefined)?.status) } };
 }

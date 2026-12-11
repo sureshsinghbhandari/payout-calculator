@@ -29,7 +29,7 @@ describe("Tradier client", () => {
 
   it("calls the live API with the token only in the Authorization header, never in the URL", async () => {
     fetchMock.mockResolvedValue(json({ positions: "null" }));
-    await getPositions();
+    await getPositions("live");
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe(`https://api.tradier.com/v1/accounts/${ACCOUNT}/positions`);
     expect(url).not.toContain(TOKEN);
@@ -38,7 +38,7 @@ describe("Tradier client", () => {
 
   it("treats HTTP 200 with errors as a refusal, with Tradier's text and the account id masked", async () => {
     fetchMock.mockResolvedValue(json({ errors: { error: [`Account ${ACCOUNT} has insufficient buying power.`] } }));
-    const result = await placeOrder({ class: "equity", symbol: "AAPL", side: "buy", quantity: "1", type: "market", duration: "day", tag: "ext-1" });
+    const result = await placeOrder("live", { class: "equity", symbol: "AAPL", side: "buy", quantity: "1", type: "market", duration: "day", tag: "ext-1" });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.kind).toBe("refused");
@@ -49,7 +49,7 @@ describe("Tradier client", () => {
 
   it("sends orders form-encoded", async () => {
     fetchMock.mockResolvedValue(json({ order: { id: 123, status: "ok" } }));
-    const result = await placeOrder({ class: "option", "option_symbol[0]": "SPXW261211C06100000", tag: "ext-1" });
+    const result = await placeOrder("live", { class: "option", "option_symbol[0]": "SPXW261211C06100000", tag: "ext-1" });
     expect(result).toEqual({ ok: true, value: { id: "123", status: "ok" } });
     const init = fetchMock.mock.calls[0][1] as RequestInit;
     expect(init.method).toBe("POST");
@@ -59,10 +59,10 @@ describe("Tradier client", () => {
 
   it("backs off after a 429 instead of asking again straight away", async () => {
     fetchMock.mockResolvedValue(new Response("", { status: 429 }));
-    const first = await getPositions();
+    const first = await getPositions("live");
     expect(first.ok).toBe(false);
     if (!first.ok) expect(first.kind).toBe("rate-limit");
-    const second = await getPositions();
+    const second = await getPositions("live");
     expect(second.ok).toBe(false);
     if (!second.ok) expect(second.kind).toBe("rate-limit");
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -70,26 +70,26 @@ describe("Tradier client", () => {
 
   it("reads a plain-text 400 'Quota Violation' as a rate limit", async () => {
     fetchMock.mockResolvedValue(new Response("Quota Violation: too many requests", { status: 400 }));
-    const result = await getPositions();
+    const result = await getPositions("live");
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.kind).toBe("rate-limit");
   });
 
   it("a flat account ('null') is empty; a single position is an array; a failed read is never empty", async () => {
     fetchMock.mockResolvedValueOnce(json({ positions: "null" }));
-    expect(await getPositions()).toEqual({ ok: true, value: [] });
+    expect(await getPositions("live")).toEqual({ ok: true, value: [] });
 
     fetchMock.mockResolvedValueOnce(json({ positions: { position: { symbol: "AAPL", quantity: 10, cost_basis: 1900, date_acquired: "2026-12-01" } } }));
-    expect(await getPositions()).toEqual({ ok: true, value: [{ symbol: "AAPL", quantity: 10, costBasis: 1900, dateAcquired: "2026-12-01" }] });
+    expect(await getPositions("live")).toEqual({ ok: true, value: [{ symbol: "AAPL", quantity: 10, costBasis: 1900, dateAcquired: "2026-12-01" }] });
 
     fetchMock.mockResolvedValueOnce(json({ something: "else" }));
-    expect((await getPositions()).ok).toBe(false);
+    expect((await getPositions("live")).ok).toBe(false);
 
     fetchMock.mockResolvedValueOnce(new Response("<html>Bad gateway</html>", { status: 502 }));
-    expect((await getPositions()).ok).toBe(false);
+    expect((await getPositions("live")).ok).toBe(false);
 
     fetchMock.mockRejectedValueOnce(Object.assign(new Error("timed out"), { name: "TimeoutError" }));
-    const timedOut = await getPositions();
+    const timedOut = await getPositions("live");
     expect(timedOut.ok).toBe(false);
     if (!timedOut.ok) expect(timedOut.kind).toBe("timeout");
   });
@@ -100,7 +100,7 @@ describe("Tradier client", () => {
     fetchMock.mockResolvedValueOnce(json({ orders: { order: fullPage } }));
     fetchMock.mockResolvedValueOnce(json({ orders: { order: { ...order(1001), class: "multileg", leg: { id: 5, side: "sell_to_open", option_symbol: "SPXW261211P06000000" } } } }));
 
-    const result = await listOrders();
+    const result = await listOrders("live");
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value).toHaveLength(1001);
@@ -114,8 +114,8 @@ describe("Tradier client", () => {
 
   it("an empty order list is 'null'; a failed page fails the whole read", async () => {
     fetchMock.mockResolvedValueOnce(json({ orders: "null" }));
-    expect(await listOrders()).toEqual({ ok: true, value: [] });
+    expect(await listOrders("live")).toEqual({ ok: true, value: [] });
     fetchMock.mockResolvedValueOnce(new Response("oops", { status: 500 }));
-    expect((await listOrders()).ok).toBe(false);
+    expect((await listOrders("live")).ok).toBe(false);
   });
 });

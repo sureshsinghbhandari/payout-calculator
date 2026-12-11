@@ -13,6 +13,18 @@
 
 // ---------------------------------------------------------------- Shared shapes
 
+/**
+ * Which Tradier account a request is for: "live" (real money) or "paper"
+ * (Tradier's sandbox: simulated fills, prices 15 minutes delayed). Every
+ * request names one; nothing defaults to live.
+ */
+export type TradierAccountKind = "live" | "paper";
+export const ACCOUNT_KINDS: readonly TradierAccountKind[] = ["paper", "live"];
+
+export function isAccountKind(value: unknown): value is TradierAccountKind {
+  return value === "live" || value === "paper";
+}
+
 export type OptionRight = "call" | "put";
 export type OrderDuration = "day" | "gtc";
 export type EntryType = "limit" | "market";
@@ -596,13 +608,18 @@ export function sideWords(side: string | null | undefined): string {
   return side ? (SIDE_WORDS[side] ?? side.replace(/_/g, " ")) : "—";
 }
 
+/** The start of describeTicket's sentence, for pages that show only the order itself. */
+export const DESCRIPTION_HEAD_RE = /^Send a (?:real|paper) \w+ order to your (?:LIVE|paper) account: /;
+
 /**
- * The order in one sentence, for the LIVE confirmation, e.g. "Send a real
- * LIMIT order to your LIVE account: buy 2 x SPXW 2026-12-11 6100 C at $3.40
- * (TP $5.10, SL $1.70)?"
+ * The order in one sentence, for the confirmation, e.g. "Send a real LIMIT
+ * order to your LIVE account: buy 2 x SPXW 2026-12-11 6100 C at $3.40
+ * (TP $5.10, SL $1.70)?" (on the paper account: "Send a paper LIMIT order to
+ * your paper account: …").
  */
-export function describeTicket(ticket: Ticket): string {
-  const head = (entry: EntryType) => `Send a real ${entry.toUpperCase()} order to your LIVE account:`;
+export function describeTicket(ticket: Ticket, account: TradierAccountKind = "live"): string {
+  const head = (entry: EntryType) =>
+    account === "live" ? `Send a real ${entry.toUpperCase()} order to your LIVE account:` : `Send a paper ${entry.toUpperCase()} order to your paper account:`;
   switch (ticket.kind) {
     case "option": {
       const at = ticket.entry === "limit" ? ` at ${dollars(ticket.price!)}` : " at market";
@@ -894,6 +911,146 @@ export function buildModifyParams(order: Pick<BrokerOrder, "class" | "type">, ed
     duration: edit.duration,
     ...(order.type === "stop" ? { stop: formatOrderPrice(edit.price, kind) } : { price: formatOrderPrice(edit.price, kind) }),
   };
+}
+
+// ---------------------------------------------------------------- Orders: P/L of this page's own orders
+
+const OPENING_SIDES = new Set(["buy", "sell_short", "buy_to_open", "sell_to_open"]);
+
+/** True for a side that opens (or adds to) a position; false for one that closes it. */
+export function isOpeningSide(side: string): boolean {
+  return OPENING_SIDES.has(side);
+}
+
+export interface OrderPnl {
+  /** Anything of it filled. */
+  filled: boolean;
+  /** P/L locked in on the part already closed (by its own take-profit / stop leg, or a later close from this page). */
+  realized: number;
+  /** P/L of the part still open, at the current mark; null when a mark is missing. */
+  unrealized: number | null;
+  /** Contracts / shares still open (a spread counts once, not per leg). */
+  openQuantity: number;
+  /** For a closing order: the opening orders its fills were matched to (its P/L is counted on those). */
+  closes: string[];
+  /** Part of it could not be priced: a fill without a price, a close of something not opened on today's list, or a position closed outside this page. */
+  incomplete: boolean;
+}
+
+/** A fill still open: what one opening leg added. */
+interface Lot {
+  orderId: string;
+  symbol: string;
+  quantity: number;
+  price: number;
+  sign: 1 | -1;
+  multiplier: number;
+  /** When the order last changed (ms). */
+  at: number;
+}
+
+/** A fresh fill may not show in the positions yet: it is not trimmed for this long. */
+const FILL_SETTLE_MS = 2 * 60_000;
+
+function executedQuantity(leg: BrokerOrder, parent: BrokerOrder | null): number {
+  if (isNum(leg.execQuantity)) return leg.execQuantity;
+  const filled = leg.status === "filled" || (parent !== null && parent.class === "multileg" && parent.status === "filled");
+  return filled && isNum(leg.quantity) ? leg.quantity : 0;
+}
+
+/**
+ * P/L of each of this page's own orders, from their fills. Each opening fill
+ * is a lot; a closing fill (an OTO / OTOCO exit leg, or a later close from
+ * this page) uses up the oldest open lots of the same contract first, and the
+ * P/L is counted on the order that opened them. What is still open is valued
+ * at `marks`. With `ownHeld` (this page's signed part of each held position,
+ * from a real positions read), lots beyond what is still held were closed
+ * outside this page (expired, closed elsewhere): their P/L is not known, so the
+ * order is marked incomplete.
+ */
+export function ownOrderPnl(
+  orders: BrokerOrder[],
+  marks: Record<string, number | null>,
+  ownHeld: Record<string, number> | null,
+  now = Date.now(),
+): Record<string, OrderPnl> {
+  const result: Record<string, OrderPnl> = {};
+  const pnlOf = (id: string) => (result[id] ??= { filled: false, realized: 0, unrealized: 0, openQuantity: 0, closes: [], incomplete: false });
+  const lots: Lot[] = [];
+
+  const sorted = [...orders].sort((a, b) => String(a.createDate ?? "").localeCompare(String(b.createDate ?? "")));
+  for (const order of sorted) {
+    const own = pnlOf(order.id);
+    const at = Date.parse(order.transactionDate ?? order.createDate ?? "") || now;
+    const legs = order.legs.length > 0 ? order.legs : [order];
+    for (const leg of legs) {
+      const quantity = executedQuantity(leg, order.legs.length > 0 ? order : null);
+      const symbol = leg.optionSymbol ?? leg.symbol;
+      if (!(quantity > 0) || !symbol || !leg.side) continue;
+      own.filled = true;
+      const price = leg.avgFillPrice;
+      if (!isNum(price)) {
+        own.incomplete = true;
+        continue;
+      }
+      const sign = sideSign(leg.side);
+      const multiplier = multiplierFor(symbol);
+      if (isOpeningSide(leg.side)) {
+        lots.push({ orderId: order.id, symbol, quantity, price, sign, multiplier, at });
+        continue;
+      }
+      let remaining = quantity;
+      for (const lot of lots) {
+        if (remaining === 0) break;
+        if (lot.symbol !== symbol || lot.sign === sign || lot.quantity === 0) continue;
+        const used = Math.min(lot.quantity, remaining);
+        pnlOf(lot.orderId).realized += lot.sign * (price - lot.price) * used * multiplier;
+        lot.quantity -= used;
+        remaining -= used;
+        if (lot.orderId !== order.id && !own.closes.includes(lot.orderId)) own.closes.push(lot.orderId);
+      }
+      if (remaining > 0) own.incomplete = true;
+    }
+  }
+
+  // Lots beyond this page's part of what is held were closed outside this page (oldest first).
+  if (ownHeld) {
+    for (const symbol of new Set(lots.filter((l) => l.quantity > 0).map((l) => l.symbol))) {
+      const open = lots.filter((l) => l.symbol === symbol && l.quantity > 0);
+      if (open.some((l) => now - l.at < FILL_SETTLE_MS)) continue;
+      const net = open.reduce((sum, l) => sum + l.sign * l.quantity, 0);
+      if (net === 0) continue;
+      const held = ownHeld[symbol] ?? 0;
+      const allowed = Math.sign(held) === Math.sign(net) ? Math.min(Math.abs(held), Math.abs(net)) : 0;
+      let trim = Math.abs(net) - allowed;
+      for (const lot of open) {
+        if (trim === 0) break;
+        if (lot.sign !== Math.sign(net)) continue;
+        const used = Math.min(lot.quantity, trim);
+        lot.quantity -= used;
+        trim -= used;
+        pnlOf(lot.orderId).incomplete = true;
+      }
+    }
+  }
+
+  const openBySymbol = new Map<string, Map<string, number>>();
+  for (const lot of lots) {
+    if (lot.quantity === 0) continue;
+    const own = pnlOf(lot.orderId);
+    const perSymbol = openBySymbol.get(lot.orderId) ?? new Map<string, number>();
+    perSymbol.set(lot.symbol, (perSymbol.get(lot.symbol) ?? 0) + lot.quantity);
+    openBySymbol.set(lot.orderId, perSymbol);
+    const mark = marks[lot.symbol];
+    if (!isNum(mark)) own.unrealized = null;
+    else if (own.unrealized !== null) own.unrealized += lot.sign * (mark - lot.price) * lot.quantity * lot.multiplier;
+  }
+  for (const [id, value] of Object.entries(result)) {
+    value.openQuantity = Math.max(0, ...(openBySymbol.get(id)?.values() ?? []));
+    value.realized = round2(value.realized);
+    if (value.unrealized !== null) value.unrealized = round2(value.unrealized);
+  }
+  return result;
 }
 
 /** The account id shown on screen: only its last four characters ("…1234"). */

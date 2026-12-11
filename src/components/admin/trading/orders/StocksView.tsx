@@ -165,7 +165,7 @@ export function StocksView({
             </div>
             <Problems items={[...new Set([...plainProblems, ...(side === "buy" ? otocoProblems : [])])]} />
             <p className="text-xs text-slate-500">
-              {side === "sell" ? "Brackets always buy first, so they are off while Sell is chosen. " : ""}Every button opens a LIVE confirmation first.
+              {side === "sell" ? "Brackets always buy first, so they are off while Sell is chosen. " : ""}Every button opens a confirmation first.
             </p>
           </div>
         </section>

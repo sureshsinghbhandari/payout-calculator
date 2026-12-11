@@ -5,8 +5,10 @@ import { AdminBreadcrumb, AdminCard, AdminFrame, AdminLoading } from "@/componen
 import { OrdersPage } from "@/components/admin/trading/orders/OrdersPage";
 import { toPublicAdmin } from "@/lib/accounts";
 import { requireAdminPage } from "@/lib/server/auth";
-import { isTradierConfigured, maskedTradierAccount, TRADIER_ACCOUNT_LABEL } from "@/lib/server/tradier";
+import { isTradierConfigured, maskedTradierAccount, TRADIER_ACCOUNTS } from "@/lib/server/tradier";
 import { isOrderLogConfigured } from "@/lib/server/tradier-order-log";
+import { ACCOUNT_KINDS } from "@/lib/tradier-orders";
+import type { AccountChoice } from "@/lib/tradier-orders-api";
 
 export const metadata: Metadata = {
   title: "Trading orders | Admin | Investment Payout Calculator",
@@ -24,11 +26,12 @@ export default function TradingOrdersPage() {
 const code = "rounded bg-slate-100 px-1";
 
 /**
- * Settings > Trading orders: places, watches, edits and cancels orders on the
- * one LIVE Tradier account (Tradier_Suresh Live), straight from this app's
- * server to api.tradier.com; nothing goes through the separate trading app.
- * Master Admin only. The token stays on the server; the page gets the account
- * id masked.
+ * Settings > Trading orders: places, watches, edits and cancels orders on a
+ * Tradier account, straight from this app's server to Tradier; nothing goes
+ * through the separate trading app. Two accounts, each optional: a paper
+ * (sandbox) account to try things on, and the LIVE account Tradier_Suresh
+ * Live. Master Admin only. Tokens stay on the server; the page gets each
+ * account id masked.
  */
 async function TradingOrdersContent() {
   await connection();
@@ -43,26 +46,33 @@ async function TradingOrdersContent() {
     />
   );
 
-  if (!isTradierConfigured() || !isOrderLogConfigured()) {
+  const accounts: AccountChoice[] = ACCOUNT_KINDS.filter((kind) => isTradierConfigured(kind)).map((kind) => ({
+    kind,
+    label: TRADIER_ACCOUNTS[kind].label,
+    masked: maskedTradierAccount(kind),
+  }));
+
+  if (accounts.length === 0 || !isOrderLogConfigured()) {
     return (
       <AdminFrame user={toPublicAdmin(user)}>
         {breadcrumb}
         <h1 className="mb-5 text-2xl font-semibold text-slate-900">Trading orders</h1>
         <AdminCard>
           <p className="text-sm text-slate-700">
-            This is not set up yet. It places real orders on the LIVE Tradier account <strong>{TRADIER_ACCOUNT_LABEL}</strong>, directly with
-            Tradier. Add these settings (in <code className={code}>.env.local</code> for local use, and in the host&apos;s environment settings,
-            marked sensitive), then redeploy:
+            This is not set up yet. It places orders directly with Tradier, on a paper (practice) account, the LIVE account{" "}
+            <strong>{TRADIER_ACCOUNTS.live.label}</strong>, or both. Add these settings (in <code className={code}>.env.local</code> for local use, and
+            in the host&apos;s environment settings, marked sensitive), then redeploy:
           </p>
           <ul className="mt-3 list-disc space-y-1 pl-6 text-sm text-slate-700">
-            {!isTradierConfigured() && (
+            {accounts.length === 0 && (
               <>
                 <li>
-                  <code className={code}>TRADIER_ACCESS_TOKEN</code> — the live account&apos;s access token (the same one the trading app uses; do not
-                  regenerate it in Tradier&apos;s dashboard, that would break the trading app).
+                  Paper account (simulated fills, prices 15 minutes delayed): <code className={code}>TRADIER_PAPER_ACCESS_TOKEN</code> and{" "}
+                  <code className={code}>TRADIER_PAPER_ACCOUNT_ID</code>, the sandbox token and account number from Tradier&apos;s API settings page.
                 </li>
                 <li>
-                  <code className={code}>TRADIER_ACCOUNT_ID</code> — the account number.
+                  LIVE account (real money): <code className={code}>TRADIER_ACCESS_TOKEN</code> and <code className={code}>TRADIER_ACCOUNT_ID</code> (the
+                  same token the trading app uses).
                 </li>
               </>
             )}
@@ -81,7 +91,7 @@ async function TradingOrdersContent() {
   return (
     <AdminFrame user={toPublicAdmin(user)}>
       {breadcrumb}
-      <OrdersPage account={{ label: TRADIER_ACCOUNT_LABEL, masked: maskedTradierAccount() }} />
+      <OrdersPage accounts={accounts} />
     </AdminFrame>
   );
 }

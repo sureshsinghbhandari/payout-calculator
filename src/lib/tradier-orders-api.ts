@@ -3,7 +3,14 @@
  * send back to the page. Shapes only; no secrets ever appear in them (the
  * account id only masked, never the token).
  */
-import type { BrokerOrder, ChainOption, HeldConflict, Ownership, Position, Quote } from "./tradier-orders";
+import type { BrokerOrder, ChainOption, HeldConflict, OrderPnl, Ownership, Position, Quote, TradierAccountKind } from "./tradier-orders";
+
+/** One account the page can use, as the page gets it (id masked). */
+export interface AccountChoice {
+  kind: TradierAccountKind;
+  label: string;
+  masked: string;
+}
 
 export interface ApiFailure {
   ok: false;
@@ -65,6 +72,10 @@ export interface OrderRow {
   netFill: number | null;
   /** Why it cannot be edited; null when it can. */
   editBlocked: string | null;
+  /** This page's own orders only: realised and open P/L from its fills (null for other orders, or when it could not be worked out). */
+  pnl: OrderPnl | null;
+  /** This page's own filled single-leg order still open: what the Close button closes (signed like the position). */
+  closable: { symbol: string; quantity: number } | null;
 }
 
 /** One of this page's attempts today that is not on Tradier's order list (refused, not placed, or outcome unknown). */
@@ -81,7 +92,7 @@ export interface AttemptRow {
 export interface AccountResponse {
   ok: true;
   at: string;
-  account: { label: string; masked: string };
+  account: AccountChoice;
   balances: Part<Balances> | null;
   positions: Part<PositionRow[]>;
   /** Set when the positions were read but their quotes were not. */

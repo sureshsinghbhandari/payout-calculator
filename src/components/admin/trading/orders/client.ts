@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { TradierAccountKind } from "@/lib/tradier-orders";
 import type { ApiFailure } from "@/lib/tradier-orders-api";
 
 /**
@@ -9,6 +10,11 @@ import type { ApiFailure } from "@/lib/tradier-orders-api";
  */
 
 export const API = "/admin/trading/orders/api";
+
+/** A route path with the account it is for (every route needs one; there is no default). */
+export function withAccount(path: string, account: TradierAccountKind): string {
+  return `${path}${path.includes("?") ? "&" : "?"}account=${account}`;
+}
 
 /** GET or send JSON to one of this app's routes. Any failure comes back as ApiFailure, never as a throw. */
 export async function callApi<T extends { ok: true }>(path: string, init?: { method?: string; body?: unknown }): Promise<T | ApiFailure> {
@@ -256,6 +262,16 @@ export const primaryButton =
   "rounded-lg bg-blue-900 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
 export const liveButton =
   "rounded-lg bg-red-700 px-3 py-2 text-sm font-semibold text-white hover:bg-red-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-700 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
+
+/** The confirm button of a dialog: red on the LIVE account, blue on paper. */
+export function confirmButton(account: TradierAccountKind): string {
+  return account === "live" ? liveButton : primaryButton;
+}
+
+/** "LIVE" or "paper", for button and sentence text. */
+export function accountWord(account: TradierAccountKind): string {
+  return account === "live" ? "LIVE" : "paper";
+}
 
 export function toggle(active: boolean): string {
   return `rounded-full border px-3 py-1 text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 ${

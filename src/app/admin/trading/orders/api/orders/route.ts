@@ -6,10 +6,10 @@ import { guardRequest, respond, submitTicket } from "@/lib/server/tradier-orders
 export const maxDuration = 60;
 
 /**
- * POST /admin/trading/orders/api/orders   body: { ticket, preview, acknowledgeForeign }
+ * POST /admin/trading/orders/api/orders?account=paper|live   body: { ticket, preview, acknowledgeForeign }
  * With preview: true, Tradier's dry run (nothing is placed) plus any held
  * position the order touches. With preview: false, places the order on the
- * LIVE account. The ticket is fully checked again on the server (Master Admin).
+ * named account (paper or LIVE). The ticket is fully checked again on the server (Master Admin).
  */
 export async function POST(request: NextRequest) {
   await connection();
@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
     return respond({ status: 400, body: { ok: false, error: "Invalid order ticket." } });
   }
   return respond(
-    await submitTicket(guard.admin, ticket as Ticket, {
+    await submitTicket(guard.account, guard.admin, ticket as Ticket, {
       preview: body.preview !== false,
       acknowledgeForeign: body.acknowledgeForeign === true,
     }),

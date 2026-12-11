@@ -6,9 +6,9 @@ import { cancelOwnOrder, editOrder, guardRequest, respond } from "@/lib/server/t
 export const maxDuration = 60;
 
 /**
- * PUT /admin/trading/orders/api/orders/<id>   body: { price, duration }: change the price (or stop) and duration of one of
+ * PUT /admin/trading/orders/api/orders/<id>?account=paper|live   body: { price, duration }: change the price (or stop) and duration of one of
  * this page's own single-leg limit / stop orders (never its quantity).
- * DELETE /admin/trading/orders/api/orders/<id>: cancel one of this page's own working orders (a bracket's legs go with it).
+ * DELETE /admin/trading/orders/api/orders/<id>?account=paper|live: cancel one of this page's own working orders (a bracket's legs go with it).
  * Orders this page did not place are refused here, whatever the page shows (Master Admin).
  */
 export async function PUT(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -22,7 +22,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   } catch {
     return respond({ status: 400, body: { ok: false, error: "Invalid request." } });
   }
-  return respond(await editOrder(guard.admin, id, { price: Number(body?.price), duration: body?.duration as OrderDuration }));
+  return respond(await editOrder(guard.account, guard.admin, id, { price: Number(body?.price), duration: body?.duration as OrderDuration }));
 }
 
 export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -30,5 +30,5 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
   const guard = await guardRequest(request, { mutation: true });
   if ("response" in guard) return guard.response;
   const { id } = await params;
-  return respond(await cancelOwnOrder(guard.admin, id));
+  return respond(await cancelOwnOrder(guard.account, guard.admin, id));
 }
