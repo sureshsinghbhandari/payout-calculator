@@ -227,34 +227,27 @@ function Ladder({
           {options.map((o) => {
             const mark = marks[o.symbol];
             const isSelected = selected === o.symbol;
-            // ATM very light green, OTM very light red, ITM white; a spread's legs and the picked contract are stronger so they still stand out.
+            // The background only says where the strike is: ATM light green, OTM very light red, ITM white.
+            // The picked contract and a spread's legs get a bar on the strike cell instead, so they never hide the green.
             const money = moneyness(o);
             const tone =
-              mark === "short"
-                ? "bg-red-200"
-                : mark === "long"
-                  ? "bg-emerald-200"
-                  : isSelected
-                    ? "bg-blue-100"
-                    : money === "atm"
-                      ? "bg-green-100 hover:bg-green-200"
-                      : money === "otm"
-                        ? "bg-red-50 hover:bg-red-100"
-                        : "hover:bg-slate-50";
+              money === "atm" ? "bg-green-100 hover:bg-green-200" : money === "otm" ? "bg-red-50/70 hover:bg-red-100/70" : "hover:bg-slate-50";
+            const bar = mark === "short" ? "border-l-red-500" : mark === "long" ? "border-l-emerald-500" : isSelected ? "border-l-blue-500" : "border-l-transparent";
             return (
               <tr
                 key={o.symbol}
                 ref={o.symbol === nearest ? nearestRef : undefined}
-                className={`cursor-pointer text-sm tabular-nums ${tone} ${o.symbol === nearest ? "border-y-2 border-amber-400" : ""}`}
+                className={`cursor-pointer text-sm tabular-nums ${tone} ${o.symbol === nearest ? "border-y-2 border-green-500" : ""}`}
                 onClick={() => onPick(o)}
                 aria-selected={isSelected || Boolean(mark)}
               >
-                <td className="px-2 py-1 text-left font-semibold text-slate-900">
+                <td className={`border-l-4 px-2 py-1 text-left font-semibold text-slate-900 ${bar}`}>
                   {/* The row takes the click; the button makes it reachable by keyboard (its click bubbles to the row). */}
                   <button type="button" className="w-full text-left focus:outline-none focus-visible:underline">
                     {strikeText(o.strike)}
-                    {mark && <span className="ml-1.5 text-xs font-bold uppercase">{mark}</span>}
-                    {o.symbol === nearest && <span className="ml-1.5 text-xs font-normal text-amber-700">≈ spot</span>}
+                    {mark && <span className={`ml-1.5 text-xs font-bold uppercase ${mark === "short" ? "text-red-700" : "text-emerald-700"}`}>{mark}</span>}
+                    {isSelected && !mark && <span className="ml-1.5 text-xs font-bold uppercase text-blue-700">picked</span>}
+                    {o.symbol === nearest && <span className="ml-1.5 text-xs font-normal text-green-800">≈ spot</span>}
                   </button>
                 </td>
                 <td className="px-2 py-1 text-right">{price(o.bid)}</td>
@@ -269,10 +262,10 @@ function Ladder({
       {spot !== null && (
         <p className="sticky bottom-0 flex flex-wrap gap-x-3 gap-y-1 border-t border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600">
           <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded-sm border border-green-300 bg-green-100" aria-hidden /> ATM
+            <span className="inline-block h-3 w-3 rounded-sm border border-green-500 bg-green-100" aria-hidden /> ATM
           </span>
           <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded-sm border border-red-200 bg-red-50" aria-hidden /> OTM
+            <span className="inline-block h-3 w-3 rounded-sm border border-red-200 bg-red-50/70" aria-hidden /> OTM
           </span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-3 w-3 rounded-sm border border-slate-200 bg-white" aria-hidden /> ITM
