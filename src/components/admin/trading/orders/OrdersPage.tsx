@@ -155,19 +155,6 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
     update({ symbols: rest, symbol: rest[0], expiration: null });
   };
 
-  const tables = {
-    today: (
-      <TodaysOrders
-        orders={acct?.orders ?? null}
-        attempts={acct?.attempts ?? []}
-        error={wholeError ?? acct?.ordersError ?? null}
-        logError={acct?.logError ?? null}
-        onCancel={(row) => setDialog({ type: "cancel", account: kind, row })}
-        onClose={(row) => row.closable && submit({ kind: "close", symbol: row.closable.symbol, quantity: row.closable.quantity })}
-      />
-    ),
-  };
-
   return (
     <div className="space-y-4">
       {/* Header: the account, its LIVE / paper marker and the option buying power. */}
@@ -340,7 +327,6 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
           onTicketModeChange={(mode) => update({ ticket: mode })}
           onRefreshChain={refreshChain}
           onSubmit={submit}
-          belowTicket={tables.today}
         />
       ) : (
         <StocksView
@@ -349,10 +335,17 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
           quoteError={stockQuote.error}
           quoteLoading={stockQuote.loading}
           onSubmit={submit}
-          belowTicket={tables.today}
         />
       )}
 
+      <TodaysOrders
+        orders={acct?.orders ?? null}
+        attempts={acct?.attempts ?? []}
+        error={wholeError ?? acct?.ordersError ?? null}
+        logError={acct?.logError ?? null}
+        onCancel={(row) => setDialog({ type: "cancel", account: kind, row })}
+        onClose={(row) => row.closable && submit({ kind: "close", symbol: row.closable.symbol, quantity: row.closable.quantity })}
+      />
       <OpenPositions
         positions={acct?.positions ?? null}
         error={wholeError ?? acct?.positionsError ?? null}

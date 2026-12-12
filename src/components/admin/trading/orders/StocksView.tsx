@@ -62,14 +62,12 @@ export function StocksView({
   quoteError,
   quoteLoading,
   onSubmit,
-  belowTicket,
 }: {
   symbol: string;
   quote: Quote | null;
   quoteError: string | null;
   quoteLoading: boolean;
   onSubmit: (ticket: Ticket) => void;
-  belowTicket: React.ReactNode;
 }) {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [entry, setEntry] = useState<EntryType>("limit");
@@ -108,7 +106,7 @@ export function StocksView({
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <QuoteCard symbol={symbol} quote={quote?.symbol === symbol ? quote : null} error={quoteError} loading={quoteLoading} />
-      <div className="space-y-4">
+      <div>
         <section className={card} aria-labelledby="stock-ticket-title">
           <h2 id="stock-ticket-title" className="mb-3 text-base font-semibold text-slate-900">
             Stock ticket: {symbol}
@@ -169,7 +167,6 @@ export function StocksView({
             </p>
           </div>
         </section>
-        {belowTicket}
       </div>
     </div>
   );

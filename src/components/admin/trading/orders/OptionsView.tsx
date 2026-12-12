@@ -211,8 +211,12 @@ function Ladder({
   }, [nearest, scrollKey]);
 
   const th = "sticky top-0 bg-white px-2 py-1.5 text-right text-xs font-semibold uppercase tracking-wide text-slate-500";
+  // Side by side with the ticket (lg), the list fills the ticket's height and scrolls inside; stacked, it stops at 28rem.
   return (
-    <div ref={containerRef} className="relative max-h-[28rem] overflow-auto rounded-xl border border-slate-200">
+    <div
+      ref={containerRef}
+      className="relative max-h-[28rem] overflow-auto rounded-xl border border-slate-200 lg:max-h-none lg:min-h-[28rem] lg:grow lg:basis-0"
+    >
       <table className="min-w-full">
         <thead>
           <tr>
@@ -290,7 +294,6 @@ export function OptionsView({
   onTicketModeChange,
   onRefreshChain,
   onSubmit,
-  belowTicket,
 }: {
   chain: ChainOption[] | null;
   chainError: string | null;
@@ -303,7 +306,6 @@ export function OptionsView({
   onTicketModeChange: (mode: "single" | "spread") => void;
   onRefreshChain: () => Promise<ChainOption[] | null>;
   onSubmit: (ticket: Ticket) => void;
-  belowTicket: React.ReactNode;
 }) {
   const [rootChoice, setRootChoice] = useState<string | null>(null);
   const sideOptions = useMemo(() => (chain ?? []).filter((o) => o.right === right), [chain, right]);
@@ -432,7 +434,7 @@ export function OptionsView({
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <section className={card} aria-labelledby="ladder-title">
+      <section className={`${card} flex flex-col`} aria-labelledby="ladder-title">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 id="ladder-title" className="text-base font-semibold text-slate-900">
             {right === "call" ? "Calls" : "Puts"} {expiration ?? ""}
@@ -472,7 +474,7 @@ export function OptionsView({
         <p className="mt-2 text-xs text-slate-500">Click a row to {ticketMode === "single" ? "select that contract" : "make it the short strike"}. Refreshes every 5 s.</p>
       </section>
 
-      <div className="space-y-4">
+      <div>
         <section className={card} aria-labelledby="ticket-title">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 id="ticket-title" className="text-base font-semibold text-slate-900">
@@ -703,7 +705,6 @@ export function OptionsView({
             </div>
           )}
         </section>
-        {belowTicket}
       </div>
     </div>
   );
