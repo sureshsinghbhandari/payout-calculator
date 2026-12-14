@@ -10,6 +10,7 @@ import {
   type Quote,
   type TradierAccountKind,
 } from "../tradier-orders";
+import type { TradierGroup } from "../tradier-groups";
 import type { Balances, PreviewCost } from "../tradier-orders-api";
 
 /**
@@ -191,6 +192,12 @@ async function request(
   if (response.status === 429 || /quota violation/i.test(text)) {
     const delay = noteRateLimit(account, lane);
     return { ok: false, kind: "rate-limit", error: "Tradier is rate-limiting this account right now. Try again in a few seconds.", status: response.status, retryAfterMs: delay };
+  }
+
+  // Deleting a position group is answered with "204 No Content".
+  if (response.status === 204) {
+    noteSuccess(account, lane);
+    return { ok: true, value: {} };
   }
 
   let json: unknown = null;
@@ -389,6 +396,31 @@ export async function getPositions(account: TradierAccountKind): Promise<Tradier
   if (positions === null || positions === "null") return { ok: true, value: [] };
   if (typeof positions !== "object" || !("position" in positions)) return badReply("positions");
   return { ok: true, value: asArray(positions.position).map(toPosition).filter((p): p is Position => p !== null) };
+}
+
+/** The account's position groups (names on Tradier's Positions screen), the automated strategies' ones included. */
+export async function getPositionGroups(account: TradierAccountKind): Promise<TradierResult<TradierGroup[]>> {
+  const result = await request(account, "account", "GET", "/v1/accounts/{account}/position-groups");
+  if (!result.ok) return result;
+  if (!("position-groups" in result.value)) return badReply("position groups");
+  const groups = asArray(result.value["position-groups"]).map((raw) => ({
+    id: str(raw.id) ?? "",
+    label: str(raw.label) ?? "",
+    symbols: asArray<unknown>(raw.symbols).filter((s): s is string => typeof s === "string"),
+  }));
+  return { ok: true, value: groups.filter((group) => /^\d+$/.test(group.id)) };
+}
+
+/** Makes a group. Tradier refuses it as a whole when the name is used or a contract is in another group already. */
+export async function createPositionGroup(account: TradierAccountKind, label: string, symbols: string[]): Promise<TradierResult<null>> {
+  const result = await request(account, "account", "POST", "/v1/accounts/{account}/position-groups", { form: { label, symbols: symbols.join(",") } });
+  return result.ok ? { ok: true, value: null } : result;
+}
+
+/** Removes a group: only the name goes, its positions stay as they are. */
+export async function deletePositionGroup(account: TradierAccountKind, id: string): Promise<TradierResult<null>> {
+  const result = await request(account, "account", "DELETE", `/v1/accounts/{account}/position-groups/${encodeURIComponent(id)}`);
+  return result.ok ? { ok: true, value: null } : result;
 }
 
 /** Today's orders, tags included, read in pages (oldest first) until a short page. Any failed page fails the whole read. */

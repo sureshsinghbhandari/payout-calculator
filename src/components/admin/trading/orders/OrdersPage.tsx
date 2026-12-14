@@ -9,6 +9,7 @@ import type {
   AttemptRow,
   Balances,
   ChainResponse,
+  GroupsResponse,
   MarketResponse,
   OrderRow,
   PositionRow,
@@ -356,6 +357,7 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
         positions={acct?.positions ?? null}
         error={wholeError ?? acct?.positionsError ?? null}
         quotesError={acct?.quotesError ?? null}
+        onGroup={live ? null : () => callApi<GroupsResponse>(api("/groups"), { method: "POST" })}
         onClose={close}
       />
       <PendingOrders

@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import type { AdminUser } from "../accounts";
 import { adminActor } from "../audit";
 import { easternDay, todayEastern } from "../time";
+import { planOrderGroups } from "../tradier-groups";
 import {
   FOREIGN_WARNING,
   type AccountResponse,
@@ -11,6 +12,7 @@ import {
   type ApiFailure,
   type AttemptRow,
   type ChainResponse,
+  type GroupsResponse,
   type MarketResponse,
   type OrderRow,
   type PositionRow,
@@ -35,8 +37,10 @@ import {
   makeTag,
   midPrice,
   multilegNetFill,
+  multilegTitle,
   multiplierFor,
   openFills,
+  orderLegs,
   ownedPart,
   ownOrderPnl,
   round2,
@@ -274,7 +278,7 @@ function orderRow(order: BrokerOrder, own: boolean, pnl: OrderPnl | null, closab
   const symbol = order.optionSymbol ?? order.legs[0]?.optionSymbol ?? order.legs[0]?.symbol ?? order.symbol ?? "";
   const label =
     order.class === "multileg"
-      ? `${order.symbol ?? ""} ${order.strategy ?? "multileg"}: ${order.legs.map((l) => `${l.side?.startsWith("sell") ? "-" : "+"}${contractLabel(l.optionSymbol ?? l.symbol ?? "")}`).join(" / ")}`
+      ? `${multilegTitle(order)} (${orderLegs(order).map((leg) => `${leg.quantity < 0 ? "short" : "long"} ${contractLabel(leg.symbol)}`).join(", ")})`
       : contractLabel(symbol);
   return {
     order,
@@ -400,6 +404,67 @@ export async function accountSnapshot(account: TradierAccountKind, options: { wi
       retryAfterMs: retryAfter(positions, orders, balances, quotesResult),
     },
   };
+}
+
+// ---------------------------------------------------------------- Tradier's position groups
+
+/** At most this many groups are made or removed per click (the rest on the next one). */
+const MAX_GROUP_CHANGES = 25;
+
+/**
+ * Makes Tradier's own position groups match this page's open orders, on an
+ * admin's click (see planOrderGroups for what is never touched). Clicking
+ * again is safe: an order that has its group is left as it is. Paper account
+ * only, until the user turns it on for the live one.
+ */
+export async function groupOwnOrders(account: TradierAccountKind, admin: AdminUser): Promise<Result<GroupsResponse>> {
+  if (account !== "paper") return fail(403, "Nothing was changed: grouping in Tradier is on for the paper account only.");
+  const snapshot = await accountSnapshot(account, { withBalances: false });
+  if (!snapshot.body.ok) return fail(snapshot.status, snapshot.body.error);
+  const { positions, orders, logError } = snapshot.body;
+  if (!positions.ok) return fail(502, `Nothing was changed. ${positions.error}`);
+  if (!orders.ok) return fail(502, `Nothing was changed. ${orders.error}`);
+  if (logError) return fail(503, `Nothing was changed. ${logError}`);
+  const groups = await tradier.getPositionGroups(account);
+  if (!groups.ok) return fromTradier(groups, "Nothing was changed: the account's groups could not be read. ");
+  let log: OrderLog;
+  try {
+    log = (await readOrderLog(account)).log;
+  } catch (error) {
+    console.error("Reading the Tradier order log failed", error instanceof Error ? error.message : error);
+    return fail(503, "Nothing was changed: this app's order log could not be read.");
+  }
+  const ownOrders = new Map(log.entries.flatMap((e) => (e.action === "place" && e.orderId ? [[e.orderId, e.symbols] as const] : [])));
+  const plan = planOrderGroups(positions.value, groups.value, ownOrders);
+
+  // Removals first: a contract is free for a new group as soon as its old one is gone.
+  const changes = [
+    ...plan.remove.map((group) => ({ verb: "Removed", label: group.label, run: () => tradier.deletePositionGroup(account, group.id) })),
+    ...plan.create.map((group) => ({ verb: "Created", label: group.label, run: () => tradier.createPositionGroup(account, group.label, group.symbols) })),
+  ];
+  const done: string[] = [];
+  const notes = [...plan.skipped];
+  if (changes.length > MAX_GROUP_CHANGES) notes.push(`Only ${MAX_GROUP_CHANGES} changes are made per click: click again for the rest.`);
+  for (const change of changes.slice(0, MAX_GROUP_CHANGES)) {
+    const result = await change.run();
+    if (result.ok) {
+      done.push(`${change.verb} “${change.label}”.`);
+      continue;
+    }
+    notes.push(`“${change.label}”: ${result.error}`);
+    if (result.kind !== "refused") {
+      notes.push("Stopped there. Click again in a moment: groups that are already made are left as they are.");
+      break;
+    }
+  }
+  if (done.length > 0) audit(admin, account, "trading.groups", `Tradier position groups: ${done.join(" ")}`);
+  const message =
+    done.length > 0
+      ? done.join(" ")
+      : plan.unchanged > 0
+        ? `Nothing to change: ${plan.unchanged} open order${plan.unchanged === 1 ? " already has its group" : "s already have their groups"}.`
+        : "No group was made: there is no open order from this page to group.";
+  return { status: 200, body: { ok: true, message, notes } };
 }
 
 // ---------------------------------------------------------------- Placing an order

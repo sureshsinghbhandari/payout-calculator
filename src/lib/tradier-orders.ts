@@ -1022,6 +1022,69 @@ export function buildModifyParams(order: Pick<BrokerOrder, "class" | "type">, ed
   };
 }
 
+// ---------------------------------------------------------------- Spreads: their usual names
+
+/** "SPX Put Credit Spread", "SPY Iron Condor"… for a position's option legs (signed, short −); null when the shape has no usual name. */
+export function spreadName(legs: CloseLeg[]): string | null {
+  const parts = legs.flatMap(({ symbol, quantity }) => {
+    const occ = parseOcc(symbol);
+    return occ ? [{ ...occ, short: quantity < 0 }] : [];
+  });
+  const size = Math.abs(legs[0]?.quantity ?? 0);
+  if (parts.length !== legs.length || parts.length < 2 || legs.some((leg) => Math.abs(leg.quantity) !== size)) return null;
+  const underlying = underlyingForRoot(parts[0].root);
+  if (parts.some((leg) => underlyingForRoot(leg.root) !== underlying)) return null;
+  const sameDay = parts.every((leg) => leg.expiration === parts[0].expiration);
+
+  if (parts.length === 2) {
+    const [a, b] = parts;
+    if (a.right !== b.right) {
+      if (!sameDay || a.short !== b.short) return null;
+      return `${underlying} ${a.short ? "Short" : "Long"} ${a.strike === b.strike ? "Straddle" : "Strangle"}`;
+    }
+    if (a.short === b.short) return null;
+    const right = a.right === "call" ? "Call" : "Put";
+    if (!sameDay) return `${underlying} ${right} ${a.strike === b.strike ? "Calendar" : "Diagonal"}`;
+    const [short, long] = a.short ? [a, b] : [b, a];
+    if (short.strike === long.strike) return null;
+    const credit = a.right === "call" ? short.strike < long.strike : short.strike > long.strike;
+    return `${underlying} ${right} ${credit ? "Credit" : "Debit"} Spread`;
+  }
+
+  if (parts.length === 4 && sameDay) {
+    const find = (right: OptionRight, short: boolean) => parts.filter((leg) => leg.right === right && leg.short === short);
+    const [shortPut, longPut, shortCall, longCall] = [find("put", true), find("put", false), find("call", true), find("call", false)];
+    if ([shortPut, longPut, shortCall, longCall].some((found) => found.length !== 1)) return null;
+    if (longPut[0].strike < shortPut[0].strike && shortCall[0].strike < longCall[0].strike) {
+      return `${underlying} ${shortPut[0].strike === shortCall[0].strike ? "Iron Butterfly" : "Iron Condor"}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * A multi-leg order's legs as the position they open or close (short −, so a
+ * leg that buys to close is the short one), short legs first.
+ */
+export function orderLegs(order: Pick<BrokerOrder, "legs" | "quantity">): (CloseLeg & { side: string | null })[] {
+  return order.legs
+    .map((leg) => {
+      const side = leg.side ?? "";
+      const size = leg.quantity ?? order.quantity ?? 1;
+      return { symbol: leg.optionSymbol ?? leg.symbol ?? "", side: leg.side, quantity: sideSign(side) * (isOpeningSide(side) ? 1 : -1) * size };
+    })
+    .sort((a, b) => Math.sign(a.quantity) - Math.sign(b.quantity) || a.symbol.localeCompare(b.symbol));
+}
+
+/** A multi-leg order's name: "SPX Put Credit Spread", or "Close SPX Put Credit Spread" for the order that closes one. */
+export function multilegTitle(order: Pick<BrokerOrder, "legs" | "quantity" | "symbol">): string {
+  const legs = orderLegs(order);
+  const closing = legs.filter((leg) => leg.side !== null && !isOpeningSide(leg.side)).length;
+  const mixed = closing > 0 && closing < legs.length;
+  const name = (mixed ? null : spreadName(legs)) ?? `${order.symbol ?? ""} ${legs.length}-leg order`.trim();
+  return closing === legs.length && closing > 0 ? `Close ${name}` : name;
+}
+
 // ---------------------------------------------------------------- Orders: P/L of this page's own orders
 
 const OPENING_SIDES = new Set(["buy", "sell_short", "buy_to_open", "sell_to_open"]);

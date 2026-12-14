@@ -150,6 +150,14 @@ export interface ActionResponse {
   status: string | null;
 }
 
+/** What making Tradier's position groups match this page's orders did. */
+export interface GroupsResponse {
+  ok: true;
+  message: string;
+  /** Contracts left out of a group, or groups Tradier refused, and why. */
+  notes: string[];
+}
+
 /** The warning shown before touching a position or order this page did not open. */
 export const FOREIGN_WARNING =
   "This order/position was not placed by this tab and may belong to an automated strategy. Changing it can break that strategy.";

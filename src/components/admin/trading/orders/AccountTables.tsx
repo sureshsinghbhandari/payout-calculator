@@ -1,8 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { DESCRIPTION_HEAD_RE, isOptionSymbol, isPendingStatus, parseOcc, sideWords, type CloseLeg } from "@/lib/tradier-orders";
-import type { AttemptRow, OrderRow, PositionRow } from "@/lib/tradier-orders-api";
+import {
+  DESCRIPTION_HEAD_RE,
+  contractLabel,
+  isOptionSymbol,
+  isPendingStatus,
+  multilegTitle,
+  orderLegs,
+  parseOcc,
+  sideWords,
+  spreadName,
+  type CloseLeg,
+} from "@/lib/tradier-orders";
+import type { ApiFailure, AttemptRow, GroupsResponse, OrderRow, PositionRow } from "@/lib/tradier-orders-api";
 import { card, clock, closeItems, dollars, pnlTone, price, primaryButton, signedDollars, smallButton, toggle, type CloseItem } from "./client";
 
 function OwnerBadge({ own }: { own: boolean }) {
@@ -45,10 +56,41 @@ const td = "whitespace-nowrap px-2 py-1.5 align-top text-sm text-slate-800";
 /** A leg's line under its order's row. */
 const legTd = "whitespace-nowrap px-2 pb-1 align-top text-xs text-slate-500";
 
-function sideText(row: OrderRow): string {
+/** "Short" in red or "Long" in green, in front of a spread's leg. */
+function LegWord({ quantity }: { quantity: number }) {
+  return <span className={`inline-block w-10 font-semibold ${quantity < 0 ? "text-red-700" : "text-emerald-700"}`}>{quantity < 0 ? "Short" : "Long"}</span>;
+}
+
+/** What an order trades: the contract, or a spread's name with one line per leg under it. */
+function ContractCell({ row }: { row: OrderRow }) {
+  if (row.order.class !== "multileg") return <>{row.label}</>;
+  return (
+    <>
+      <span className="block font-semibold leading-5">{multilegTitle(row.order)}</span>
+      {orderLegs(row.order).map((leg) => (
+        <span key={`${leg.symbol}-${leg.side}`} className="block whitespace-nowrap text-xs leading-5 text-slate-600">
+          <LegWord quantity={leg.quantity} /> {contractLabel(leg.symbol)}
+        </span>
+      ))}
+    </>
+  );
+}
+
+/** The order's side; for a spread one line per leg, level with the legs in the Contract column. */
+function SideCell({ row }: { row: OrderRow }) {
   const { order } = row;
-  if (order.legs.length > 0) return order.legs.map((leg) => sideWords(leg.side)).join(" / ");
-  return sideWords(order.side);
+  if (order.legs.length === 0) return <>{sideWords(order.side)}</>;
+  const spread = order.class === "multileg";
+  return (
+    <>
+      {spread && <span className="block leading-5">&nbsp;</span>}
+      {(spread ? orderLegs(order) : order.legs).map((leg, index) => (
+        <span key={index} className="block text-xs leading-5 text-slate-600">
+          {sideWords(leg.side)}
+        </span>
+      ))}
+    </>
+  );
 }
 
 function fillText(row: OrderRow): string | null {
@@ -183,8 +225,12 @@ export function TodaysOrders({
               {rows.map((row) => (
                 <tr key={row.order.id}>
                   <td className={td}>{clock(row.order.createDate)}</td>
-                  <td className={`${td} whitespace-normal`}>{row.label}</td>
-                  <td className={td}>{sideText(row)}</td>
+                  <td className={`${td} whitespace-normal`}>
+                    <ContractCell row={row} />
+                  </td>
+                  <td className={td}>
+                    <SideCell row={row} />
+                  </td>
                   <td className={`${td} tabular-nums`}>{row.order.quantity ?? "—"}</td>
                   <td className={td}>
                     <StatusText status={row.order.status} /> <span className="text-xs text-slate-500">{fillText(row)}</span>
@@ -237,7 +283,8 @@ interface PositionGroup {
 /** Positions grouped by the order that opened them: this page's first, then newest order first, then those without a known order. */
 function groupByOrder(positions: PositionRow[]): PositionGroup[] {
   const groups = new Map<string, PositionGroup>();
-  for (const row of [...positions].sort((a, b) => a.label.localeCompare(b.label))) {
+  // Short legs first, like the orders.
+  for (const row of [...positions].sort((a, b) => Math.sign(a.quantity) - Math.sign(b.quantity) || a.label.localeCompare(b.label))) {
     const key = row.orderId ? `order-${row.orderId}` : `${row.own ? "own" : "other"}-${row.symbol}`;
     const group = groups.get(key) ?? { key, orderId: row.orderId, own: row.own, rows: [], legs: [] };
     group.rows.push(row);
@@ -247,9 +294,11 @@ function groupByOrder(positions: PositionRow[]): PositionGroup[] {
   return [...groups.values()].sort((a, b) => Number(b.own) - Number(a.own) || Number(b.orderId ?? 0) - Number(a.orderId ?? 0));
 }
 
-/** "SPXW 2026-12-11 6100 C / 6150 C" for legs of one expiration, else how many contracts. */
+/** "SPX Put Credit Spread", else "SPXW 2026-12-11 6100 C / 6150 C" for legs of one expiration, else how many contracts. */
 function groupLabel(rows: PositionRow[]): string {
   if (rows.length === 1) return rows[0].label;
+  const name = spreadName(rows);
+  if (name) return name;
   const legs = rows.map((row) => parseOcc(row.symbol));
   const first = legs[0];
   if (!first || !legs.every((leg) => leg?.root === first.root && leg.expiration === first.expiration)) return `${rows.length} contracts`;
@@ -263,20 +312,25 @@ function sumOrNull(values: (number | null)[]): number | null {
 /**
  * Open positions with marks and P/L, one row per order number. Only what this
  * page opened can be closed (at market): one order with its Close button, or
- * several ticked ones with Close selected.
+ * several ticked ones with Close selected. With `onGroup`, a button makes the
+ * same groups on Tradier's own Positions screen.
  */
 export function OpenPositions({
   positions,
   error,
   quotesError,
+  onGroup,
   onClose,
 }: {
   positions: PositionRow[] | null;
   error: string | null;
   quotesError: string | null;
+  onGroup: (() => Promise<GroupsResponse | ApiFailure>) | null;
   onClose: (items: CloseItem[]) => void;
 }) {
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const [grouping, setGrouping] = useState(false);
+  const [grouped, setGrouped] = useState<GroupsResponse | ApiFailure | null>(null);
   const groups = groupByOrder(positions ?? []);
   const closable = groups.filter((group) => group.legs.length > 0);
   // Ticks of rows that are gone (closed) or closing already no longer count.
@@ -292,6 +346,12 @@ export function OpenPositions({
       }
       return next;
     });
+  const groupInTradier = async () => {
+    if (!onGroup) return;
+    setGrouping(true);
+    setGrouped(await onGroup());
+    setGrouping(false);
+  };
   const close = (which: PositionGroup[]) => onClose(which.flatMap((group) => closeItems(group.orderId ? `Order ${group.orderId}` : groupLabel(group.rows), group.legs)));
 
   return (
@@ -300,18 +360,43 @@ export function OpenPositions({
         <h2 id="open-positions" className="text-base font-semibold text-slate-900">
           Open positions
         </h2>
-        {groups.length > 0 && (
-          <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {groups.length > 0 && (
             <p className="text-sm text-slate-600">
               Unrealised P/L: <span className={`font-semibold ${pnlTone(total)}`}>{signedDollars(total)}</span> (this page&apos;s:{" "}
               <span className={`font-semibold ${pnlTone(ownTotal)}`}>{signedDollars(ownTotal)}</span>)
             </p>
+          )}
+          {onGroup && (
+            <button
+              type="button"
+              className={smallButton}
+              disabled={grouping || positions === null}
+              title="Makes a named group on Tradier's Positions screen for each open order from this page, and removes this page's groups for closed orders. Positions and other groups are not changed."
+              onClick={() => void groupInTradier()}
+            >
+              {grouping ? "Grouping…" : "Group in Tradier"}
+            </button>
+          )}
+          {groups.length > 0 && (
             <button type="button" className={primaryButton} disabled={selected.length === 0} onClick={() => close(selected)}>
               Close selected ({selected.length})
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
+      {grouped && (
+        <div role="status" className={`mb-3 text-sm ${grouped.ok ? "text-slate-700" : "text-red-700"}`}>
+          <p>{grouped.ok ? grouped.message : grouped.error}</p>
+          {grouped.ok && grouped.notes.length > 0 && (
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-amber-800">
+              {grouped.notes.map((note) => (
+                <li key={note}>{note}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       <StaleNote error={error} hasData={positions !== null} />
       {quotesError && <p className="mb-3 text-sm text-amber-800">{quotesError}</p>}
       {positions === null ? (
@@ -414,7 +499,9 @@ function GroupRows({ group, ticked, onTick, onClose }: { group: PositionGroup; t
         rows.map((row) => (
           <tr key={row.symbol}>
             <td className={legTd} colSpan={2} />
-            <td className={`${legTd} pl-5`}>{row.label}</td>
+            <td className={legTd}>
+              <LegWord quantity={row.quantity} /> {row.label}
+            </td>
             <td className={`${legTd} text-right tabular-nums`}>{row.quantity}</td>
             <td className={`${legTd} text-right tabular-nums`}>{dollars(row.costBasis)}</td>
             <td className={`${legTd} text-right tabular-nums`}>{price(row.last)}</td>
@@ -474,8 +561,12 @@ export function PendingOrders({
                 return (
                   <tr key={order.id}>
                     <td className={td}>{clock(order.createDate)}</td>
-                    <td className={`${td} whitespace-normal`}>{row.label}</td>
-                    <td className={td}>{sideText(row)}</td>
+                    <td className={`${td} whitespace-normal`}>
+                      <ContractCell row={row} />
+                    </td>
+                    <td className={td}>
+                      <SideCell row={row} />
+                    </td>
                     <td className={`${td} tabular-nums`}>{order.quantity ?? "—"}</td>
                     <td className={td}>{order.type ?? order.class}</td>
                     <td className={`${td} tabular-nums`}>{order.type === "stop" ? price(order.stop) : price(order.price)}</td>
