@@ -370,7 +370,7 @@ export function OptionsView({
 
   // ---- credit spread
   const [shortChoice, setShortChoice] = useState<number | null>(null);
-  const [widthText, setWidthText] = useState("5");
+  const [widthText, setWidthText] = useState("25");
   const widthValue = parseInput(widthText) ?? 0;
   const [spreadQty, setSpreadQty] = useState(1);
   const [spreadEntry, setSpreadEntry] = useState<EntryType>("limit");
