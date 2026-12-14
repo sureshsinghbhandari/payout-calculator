@@ -960,20 +960,38 @@ export function heldWords(quantity: number): string {
 
 // ---------------------------------------------------------------- Orders: net fill, edit rules
 
+/** The price an order or a leg filled at; null before its first fill, when Tradier sends 0. */
+export function filledPrice(order: Pick<BrokerOrder, "avgFillPrice" | "execQuantity">): number | null {
+  if (!isNum(order.avgFillPrice)) return null;
+  return order.avgFillPrice > 0 || (order.execQuantity ?? 0) > 0 ? order.avgFillPrice : null;
+}
+
 /**
- * A multileg order's net fill per spread. Tradier's top-level avg_fill_price
- * has the wrong sign, so the net is recomputed from the legs (sells +, buys −)
- * and returned as a magnitude; the order's type (credit / debit) gives the direction.
+ * How many spreads a multileg order is for: the size its legs have in common.
+ * Tradier's own order quantity adds the legs up (a 1-lot vertical says 2), so
+ * it must not be shown or divided by.
  */
-export function multilegNetFill(order: Pick<BrokerOrder, "quantity" | "legs">): number | null {
-  const legs = order.legs ?? [];
-  const orderQty = order.quantity && order.quantity > 0 ? order.quantity : null;
-  if (legs.length === 0 || orderQty === null) return null;
+export function spreadQuantity(order: Pick<BrokerOrder, "legs">): number | null {
+  const divisor = (a: number, b: number): number => (b === 0 ? a : divisor(b, a % b));
+  const sizes = order.legs.map((leg) => leg.quantity ?? 0);
+  if (sizes.length === 0 || sizes.some((size) => !Number.isInteger(size) || size <= 0)) return null;
+  return sizes.reduce(divisor);
+}
+
+/**
+ * A multileg order's net fill per spread, null until every leg has a fill.
+ * Tradier's top-level avg_fill_price has the wrong sign, so the net is
+ * recomputed from the legs (sells +, buys −) and returned as a magnitude; the
+ * order's type (credit / debit) gives the direction.
+ */
+export function multilegNetFill(order: Pick<BrokerOrder, "legs">): number | null {
+  const spreads = spreadQuantity(order);
+  if (spreads === null) return null;
   let net = 0;
-  for (const leg of legs) {
-    if (!isNum(leg.avgFillPrice) || !leg.side) return null;
-    const legQty = isNum(leg.quantity) && leg.quantity > 0 ? leg.quantity : orderQty;
-    net += -sideSign(leg.side) * leg.avgFillPrice * (legQty / orderQty);
+  for (const leg of order.legs) {
+    const fill = filledPrice(leg);
+    if (fill === null || !leg.side) return null;
+    net += -sideSign(leg.side) * fill * ((leg.quantity ?? 0) / spreads);
   }
   return round2(Math.abs(net));
 }
@@ -1066,12 +1084,17 @@ export function spreadName(legs: CloseLeg[]): string | null {
  * A multi-leg order's legs as the position they open or close (short −, so a
  * leg that buys to close is the short one), short legs first.
  */
-export function orderLegs(order: Pick<BrokerOrder, "legs" | "quantity">): (CloseLeg & { side: string | null })[] {
+export function orderLegs(order: Pick<BrokerOrder, "legs" | "quantity">): (CloseLeg & { side: string | null; filled: number | null })[] {
   return order.legs
     .map((leg) => {
       const side = leg.side ?? "";
       const size = leg.quantity ?? order.quantity ?? 1;
-      return { symbol: leg.optionSymbol ?? leg.symbol ?? "", side: leg.side, quantity: sideSign(side) * (isOpeningSide(side) ? 1 : -1) * size };
+      return {
+        symbol: leg.optionSymbol ?? leg.symbol ?? "",
+        side: leg.side,
+        quantity: sideSign(side) * (isOpeningSide(side) ? 1 : -1) * size,
+        filled: filledPrice(leg),
+      };
     })
     .sort((a, b) => Math.sign(a.quantity) - Math.sign(b.quantity) || a.symbol.localeCompare(b.symbol));
 }

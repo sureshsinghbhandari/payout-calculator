@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   DESCRIPTION_HEAD_RE,
   contractLabel,
+  filledPrice,
   isOptionSymbol,
   isPendingStatus,
   multilegTitle,
@@ -11,6 +12,7 @@ import {
   parseOcc,
   sideWords,
   spreadName,
+  spreadQuantity,
   type CloseLeg,
 } from "@/lib/tradier-orders";
 import type { ApiFailure, AttemptRow, GroupsResponse, OrderRow, PositionRow } from "@/lib/tradier-orders-api";
@@ -70,7 +72,7 @@ function ContractCell({ row }: { row: OrderRow }) {
   if (row.order.class !== "multileg") return <>{row.label}</>;
   return (
     <>
-      <span className="block font-semibold leading-5">{multilegTitle(row.order)}</span>
+      <span className="block whitespace-nowrap font-semibold leading-5">{multilegTitle(row.order)}</span>
       {orderLegs(row.order).map((leg) => (
         <span key={`${leg.symbol}-${leg.side}`} className="block whitespace-nowrap text-xs leading-5 text-slate-600">
           <LegWord quantity={leg.quantity} /> {contractLabel(leg.symbol)}
@@ -80,14 +82,14 @@ function ContractCell({ row }: { row: OrderRow }) {
   );
 }
 
-/** The order's side; for a spread one line per leg, level with the legs in the Contract column. */
+/** The order's side; with legs, one line each under an empty one, level with the legs in the other columns. */
 function SideCell({ row }: { row: OrderRow }) {
   const { order } = row;
   if (order.legs.length === 0) return <>{sideWords(order.side)}</>;
   const spread = order.class === "multileg";
   return (
     <>
-      {spread && <span className="block leading-5">&nbsp;</span>}
+      <span className="block leading-5">&nbsp;</span>
       {(spread ? orderLegs(order) : order.legs).map((leg, index) => (
         <span key={index} className="block text-xs leading-5 text-slate-600">
           {sideWords(leg.side)}
@@ -97,11 +99,47 @@ function SideCell({ row }: { row: OrderRow }) {
   );
 }
 
+/** How many: for a spread the number of spreads, or each leg's size when they differ. */
+function quantityText(order: OrderRow["order"]): string {
+  if (order.class !== "multileg") return String(order.quantity ?? "—");
+  const spreads = spreadQuantity(order);
+  if (spreads !== null && order.legs.every((leg) => leg.quantity === spreads)) return String(spreads);
+  return orderLegs(order)
+    .map((leg) => Math.abs(leg.quantity))
+    .join(" / ");
+}
+
+/** "@ 12.40", or "@ 1.25 credit" for a spread's net; null when nothing filled yet, or when only the legs have a price (a bracket). */
 function fillText(row: OrderRow): string | null {
   const { order } = row;
   if (row.netFill !== null) return `@ ${price(row.netFill)} ${order.type === "debit" ? "debit" : order.type === "credit" ? "credit" : "net"}`;
-  const fill = order.legs.length > 0 ? order.legs[0].avgFillPrice : order.avgFillPrice;
-  return fill ? `@ ${price(fill)}` : null;
+  const fill = order.legs.length > 0 ? null : filledPrice(order);
+  return fill === null ? null : `@ ${price(fill)}`;
+}
+
+/** The order's status and fill, then each leg's own fill price; a bracket's legs are orders of their own, so they show their status too. */
+function StatusCell({ row }: { row: OrderRow }) {
+  const { order } = row;
+  const head = (
+    <>
+      <StatusText status={order.status} /> <span className="text-xs tabular-nums text-slate-500">{fillText(row)}</span>
+    </>
+  );
+  if (order.legs.length === 0) return head;
+  const legs =
+    order.class === "multileg"
+      ? orderLegs(order).map((leg) => ({ status: null, filled: leg.filled }))
+      : order.legs.map((leg) => ({ status: leg.status, filled: filledPrice(leg) }));
+  return (
+    <>
+      <span className="block leading-5">{head}</span>
+      {legs.map((leg, index) => (
+        <span key={index} className="block text-xs leading-5 tabular-nums text-slate-600">
+          {leg.status && <StatusText status={leg.status} />} {leg.filled === null ? (leg.status ? "" : "\u00a0") : `@ ${price(leg.filled)}`}
+        </span>
+      ))}
+    </>
+  );
 }
 
 /** P/L of one of this page's own orders: realised plus open (at the mid price), or where it is counted for a closing order. */
@@ -236,9 +274,9 @@ export function TodaysOrders({
                   <td className={td}>
                     <SideCell row={row} />
                   </td>
-                  <td className={`${td} tabular-nums`}>{row.order.quantity ?? "—"}</td>
+                  <td className={`${td} tabular-nums`}>{quantityText(row.order)}</td>
                   <td className={td}>
-                    <StatusText status={row.order.status} /> <span className="text-xs text-slate-500">{fillText(row)}</span>
+                    <StatusCell row={row} />
                   </td>
                   <td className={td}>
                     <PnlCell row={row} />
@@ -584,12 +622,12 @@ export function PendingOrders({
                     <td className={td}>
                       <SideCell row={row} />
                     </td>
-                    <td className={`${td} tabular-nums`}>{order.quantity ?? "—"}</td>
+                    <td className={`${td} tabular-nums`}>{quantityText(order)}</td>
                     <td className={td}>{order.type ?? order.class}</td>
                     <td className={`${td} tabular-nums`}>{order.type === "stop" ? price(order.stop) : price(order.price)}</td>
                     <td className={td}>{order.duration ?? "—"}</td>
                     <td className={td}>
-                      <StatusText status={order.status} />
+                      <StatusCell row={row} />
                     </td>
                     <td className={td}>
                       <OwnerBadge own={row.own} />

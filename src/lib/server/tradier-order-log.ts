@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { StoreConflictError, StoreError, get, isObjectStoreConfigured, put } from "./object-store";
 import { APP_ENV, IS_PRODUCTION_DATA } from "./app-env";
-import { isFinalStatus, multilegNetFill, ownedPart, sideSign, type BrokerOrder, type Position, type TradierAccountKind } from "../tradier-orders";
+import { isFinalStatus, multilegNetFill, ownedPart, sideSign, spreadQuantity, type BrokerOrder, type Position, type TradierAccountKind } from "../tradier-orders";
 
 /**
  * This app's own record of every order attempt on the Tradier account (one
@@ -212,6 +212,13 @@ function fillPriceOf(order: BrokerOrder): number | null {
   return order.avgFillPrice || null;
 }
 
+/** Contracts, shares or spreads filled (Tradier's own number for a spread adds up its legs). */
+function filledQuantityOf(order: BrokerOrder): number | null {
+  const spreads = order.class === "multileg" ? spreadQuantity(order) : null;
+  if (spreads === null || order.execQuantity === null || !order.quantity) return order.execQuantity;
+  return Math.floor((order.execQuantity / order.quantity) * spreads);
+}
+
 /**
  * Brings the log up to date with what Tradier reports: matches this page's
  * entries to orders by tag (finding the id of a lost reply), records status,
@@ -244,7 +251,7 @@ export async function reconcileOrderLog(account: TradierAccountKind, orders: Bro
         entry.applied[symbol] = filled;
       }
       entry.fillPrice = fillPriceOf(order) ?? entry.fillPrice;
-      entry.filledQuantity = order.execQuantity ?? entry.filledQuantity;
+      entry.filledQuantity = filledQuantityOf(order) ?? entry.filledQuantity;
       if (JSON.stringify(entry) !== entryBefore) entry.updatedAt = now;
     }
 

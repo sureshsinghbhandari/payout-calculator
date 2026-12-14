@@ -405,7 +405,7 @@ describe("orders: net fill and edits", () => {
   });
 
   it("recomputes a multileg net fill from the legs (sells +, buys -) as a magnitude", () => {
-    expect(multilegNetFill({ quantity: 1, legs: [leg("sell_to_open", 2.1), leg("buy_to_open", 0.85)] })).toBe(1.25);
+    expect(multilegNetFill({ legs: [leg("sell_to_open", 2.1), leg("buy_to_open", 0.85)] })).toBe(1.25);
   });
 
   const working = { ...leg("buy_to_open", 0), status: "open", type: "limit", price: 3.4, duration: "day" };
