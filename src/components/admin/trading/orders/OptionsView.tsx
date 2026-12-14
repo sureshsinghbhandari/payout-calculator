@@ -31,6 +31,12 @@ function preferredRoot(options: ChainOption[]): string | null {
   return roots.find((r) => r.endsWith("W")) ?? roots.sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0))[0];
 }
 
+/** The contract at the money: the one whose strike is nearest spot. */
+function nearestOption(options: ChainOption[], spot: number | null): ChainOption | null {
+  if (spot === null || options.length === 0) return null;
+  return options.reduce((best, o) => (Math.abs(o.strike - spot) < Math.abs(best.strike - spot) ? o : best));
+}
+
 function strikeText(strike: number): string {
   return Number.isInteger(strike) ? String(strike) : String(Number(strike.toFixed(3)));
 }
@@ -188,10 +194,7 @@ function Ladder({
   const containerRef = useRef<HTMLDivElement>(null);
   const nearestRef = useRef<HTMLTableRowElement>(null);
   const scrolledFor = useRef<string | null>(null);
-  const nearest = useMemo(() => {
-    if (spot === null || options.length === 0) return null;
-    return options.reduce((best, o) => (Math.abs(o.strike - spot) < Math.abs(best.strike - spot) ? o : best)).symbol;
-  }, [options, spot]);
+  const nearest = useMemo(() => nearestOption(options, spot)?.symbol ?? null, [options, spot]);
   /** At the money (the strike nearest spot), out of the money (a call above spot, a put below), or in the money. */
   const moneyness = (o: ChainOption): "atm" | "otm" | "itm" | null => {
     if (spot === null) return null;
@@ -280,6 +283,32 @@ function Ladder({
   );
 }
 
+// ---------------------------------------------------------------- Limit price buttons
+
+const PRICE_STEPS = [0.05, 0.1, 0.5, 1];
+
+/** One side of the limit price: −1 −.50 −.10 −.05 before it, +.05 +.10 +.50 +1 after it (two by two when narrow). */
+function PriceSteps({ direction, disabled, onStep }: { direction: 1 | -1; disabled: boolean; onStep: (by: number) => void }) {
+  const steps = direction === 1 ? PRICE_STEPS : [...PRICE_STEPS].reverse();
+  return (
+    <div className="grid grid-cols-2 gap-1 @md:flex" role="group" aria-label={direction === 1 ? "Raise the price" : "Lower the price"}>
+      {steps.map((step) => (
+        <button
+          key={step}
+          type="button"
+          className="rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-sm font-medium tabular-nums text-slate-700 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          aria-label={`Price ${direction === 1 ? "up" : "down"} ${step.toFixed(2)}`}
+          disabled={disabled}
+          onClick={() => onStep(direction * step)}
+        >
+          {direction === 1 ? "+" : "−"}
+          {step < 1 ? step.toFixed(2).slice(1) : step}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- The view
 
 export function OptionsView({
@@ -316,8 +345,13 @@ export function OptionsView({
   const byStrike = (strike: number | null) => (strike === null ? undefined : options.find((o) => Math.abs(o.strike - strike) < 1e-9));
 
   // ---- single option
-  const [selected, setSelected] = useState<string | null>(null);
-  const selectedOption = options.find((o) => o.symbol === selected) ?? null;
+  const [choice, setChoice] = useState<string | null>(null);
+  const selectedOption = options.find((o) => o.symbol === choice) ?? null;
+  /** Only a contract on the ladder shown: never one left over from another date or side. */
+  const selected = selectedOption?.symbol ?? null;
+  // Nothing picked on this ladder yet: start at the money. Picked once, so the contract does not change under the user when spot moves.
+  const atm = selectedOption ? null : nearestOption(options, spot);
+  if (atm) setChoice(atm.symbol);
   const liveMid = selectedOption ? midPrice(selectedOption) : null;
   const [priceEdit, setPriceEdit] = useState<{ symbol: string; text: string } | null>(null);
   const priceText = selected && priceEdit?.symbol === selected ? priceEdit.text : liveMid !== null ? round2(liveMid).toFixed(2) : "";
@@ -328,7 +362,7 @@ export function OptionsView({
 
   const pick = (option: ChainOption) => {
     if (ticketMode === "single") {
-      setSelected(option.symbol);
+      setChoice(option.symbol);
       const mid = midPrice(option);
       setPriceEdit({ symbol: option.symbol, text: mid !== null ? round2(mid).toFixed(2) : "" });
     } else {
@@ -338,6 +372,9 @@ export function OptionsView({
   };
 
   const limitPrice = parseInput(priceText);
+  const stepPrice = (by: number) => {
+    if (selected) setPriceEdit({ symbol: selected, text: Math.max(0.05, round2((limitPrice ?? 0) + by)).toFixed(2) });
+  };
   const reference = entry === "limit" ? limitPrice : liveMid !== null ? round2(liveMid) : null;
   const { takeProfit, stopLoss } = bracketPrices({
     entry: reference,
@@ -516,37 +553,21 @@ export function OptionsView({
                 </div>
               </div>
               {entry === "limit" && (
-                <div>
+                <div className="@container">
                   <label htmlFor={ids.price} className={label}>
                     Limit price
                   </label>
                   <div className="mt-1 flex flex-wrap items-center gap-1">
-                    <button
-                      type="button"
-                      className={smallButton}
-                      aria-label="Price down 0.05"
-                      disabled={!selected}
-                      onClick={() => selected && setPriceEdit({ symbol: selected, text: Math.max(0.05, round2((limitPrice ?? 0) - 0.05)).toFixed(2) })}
-                    >
-                      −0.05
-                    </button>
+                    <PriceSteps direction={-1} disabled={!selected} onStep={stepPrice} />
                     <input
                       id={ids.price}
-                      className={`${input} w-24 text-center tabular-nums`}
+                      className={`${input} max-w-20 text-center tabular-nums`}
                       inputMode="decimal"
                       value={priceText}
                       disabled={!selected}
                       onChange={(e) => selected && setPriceEdit({ symbol: selected, text: e.target.value })}
                     />
-                    <button
-                      type="button"
-                      className={smallButton}
-                      aria-label="Price up 0.05"
-                      disabled={!selected}
-                      onClick={() => selected && setPriceEdit({ symbol: selected, text: round2((limitPrice ?? 0) + 0.05).toFixed(2) })}
-                    >
-                      +0.05
-                    </button>
+                    <PriceSteps direction={1} disabled={!selected} onStep={stepPrice} />
                     <button type="button" className={smallButton} disabled={!selected} onClick={() => void fetchPrice()}>
                       Fetch price
                     </button>
