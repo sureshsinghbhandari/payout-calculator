@@ -231,17 +231,17 @@ function Ladder({
           {options.map((o) => {
             const mark = marks[o.symbol];
             const isSelected = selected === o.symbol;
-            // The background only says where the strike is: ITM green, ATM a lighter green with a green edge, OTM white.
+            // The background only says where the strike is: ITM light green, ATM a darker green with a green edge, OTM white.
             // The picked contract and a spread's legs get a bar on the strike cell instead, so they never hide the green.
             const money = moneyness(o);
             const tone =
-              money === "atm" ? "bg-green-100 hover:bg-green-200" : money === "itm" ? "bg-green-200 hover:bg-green-300" : "hover:bg-slate-50";
+              money === "atm" ? "bg-green-300 hover:bg-green-400" : money === "itm" ? "bg-green-100 hover:bg-green-200" : "hover:bg-slate-50";
             const bar = mark === "short" ? "border-l-red-500" : mark === "long" ? "border-l-emerald-500" : isSelected ? "border-l-blue-500" : "border-l-transparent";
             return (
               <tr
                 key={o.symbol}
                 ref={o.symbol === nearest ? nearestRef : undefined}
-                className={`cursor-pointer text-sm tabular-nums ${tone} ${o.symbol === nearest ? "border-y-2 border-green-500" : ""}`}
+                className={`cursor-pointer text-sm tabular-nums ${tone} ${o.symbol === nearest ? "border-y-2 border-green-600" : ""}`}
                 onClick={() => onPick(o)}
                 aria-selected={isSelected || Boolean(mark)}
               >
@@ -251,7 +251,7 @@ function Ladder({
                     {strikeText(o.strike)}
                     {mark && <span className={`ml-1.5 text-xs font-bold uppercase ${mark === "short" ? "text-red-700" : "text-emerald-700"}`}>{mark}</span>}
                     {isSelected && !mark && <span className="ml-1.5 text-xs font-bold uppercase text-blue-700">picked</span>}
-                    {o.symbol === nearest && <span className="ml-1.5 text-xs font-normal text-green-800">≈ spot</span>}
+                    {o.symbol === nearest && <span className="ml-1.5 text-xs font-normal text-green-900">≈ spot</span>}
                   </button>
                 </td>
                 <td className="px-2 py-1 text-right">{price(o.bid)}</td>
@@ -266,13 +266,13 @@ function Ladder({
       {spot !== null && (
         <p className="sticky bottom-0 flex flex-wrap gap-x-3 gap-y-1 border-t border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600">
           <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded-sm border border-green-500 bg-green-100" aria-hidden /> ATM
+            <span className="inline-block h-3 w-3 rounded-sm border border-green-500 bg-green-300" aria-hidden /> ATM
           </span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-3 w-3 rounded-sm border border-slate-300 bg-white" aria-hidden /> OTM
           </span>
           <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded-sm border border-green-300 bg-green-200" aria-hidden /> ITM
+            <span className="inline-block h-3 w-3 rounded-sm border border-green-300 bg-green-100" aria-hidden /> ITM
           </span>
         </p>
       )}
