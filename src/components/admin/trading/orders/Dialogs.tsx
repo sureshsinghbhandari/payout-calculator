@@ -2,7 +2,9 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import {
+  DESCRIPTION_HEAD_RE,
   contractLabel,
+  describeTicket,
   editProblems,
   formatOrderPrice,
   heldWords,
@@ -11,7 +13,7 @@ import {
   type TradierAccountKind,
 } from "@/lib/tradier-orders";
 import { FOREIGN_WARNING, type ActionResponse, type OrderRow, type PreviewResponse, type SubmitResponse } from "@/lib/tradier-orders-api";
-import { accountWord, callApi, confirmButton, dollars, input, label, parseInput, smallButton, withAccount } from "./client";
+import { accountWord, callApi, confirmButton, dollars, input, label, parseInput, smallButton, withAccount, type CloseItem } from "./client";
 
 /** A modal on the native <dialog> (focus stays inside, Escape closes unless a request is in flight). */
 function Modal({
@@ -224,6 +226,129 @@ export function SubmitDialog({ account, ticket, onClose, onDone }: { account: Tr
           )}
         </div>
       )}
+    </Modal>
+  );
+}
+
+/** Where one order of a "close several" confirmation has got to. */
+type ItemState =
+  | { step: "checking" }
+  | { step: "ready" }
+  | { step: "blocked"; error: string }
+  | { step: "sending" }
+  | { step: "sent"; message: string }
+  | { step: "failed"; error: string }
+  | { step: "unknown"; error: string }
+  | { step: "held-back" };
+
+function ItemStatus({ state }: { state: ItemState }) {
+  switch (state.step) {
+    case "checking":
+      return <p className="text-slate-500">Checking…</p>;
+    case "ready":
+      return <p className="text-slate-600">Ready.</p>;
+    case "blocked":
+      return <p className="text-red-700">Will not be sent: {state.error}</p>;
+    case "sending":
+      return <p className="text-slate-600">Sending…</p>;
+    case "sent":
+      return <p className="text-emerald-700">{state.message}</p>;
+    case "failed":
+      return <p className="text-red-700">{state.error}</p>;
+    case "unknown":
+      return <p className="font-semibold text-amber-700">{state.error}</p>;
+    case "held-back":
+      return <p className="text-amber-700">Not sent: stopped because of the order above.</p>;
+  }
+}
+
+/**
+ * Close several ticked positions: each order is checked with Tradier's dry
+ * run and spelled out, then one click sends them one after another, each
+ * through the same server checks as a single close. A refused order does not
+ * stop the rest; a rate limit or an unknown outcome does.
+ */
+export function CloseManyDialog({ account, items, onClose, onDone }: { account: TradierAccountKind; items: CloseItem[]; onClose: () => void; onDone: () => void }) {
+  const [states, setStates] = useState<ItemState[]>(() => items.map(() => ({ step: "checking" })));
+  const [stage, setStage] = useState<"checking" | "ready" | "sending" | "done">("checking");
+  const setItem = (index: number, state: ItemState) => setStates((before) => before.map((old, i) => (i === index ? state : old)));
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      for (const [index, { ticket }] of items.entries()) {
+        const result = await callApi<SubmitResponse>(withAccount("/orders", account), { method: "POST", body: { ticket, preview: true } });
+        if (cancelled) return;
+        const state: ItemState = !result.ok
+          ? { step: "blocked", error: result.error }
+          : result.mode !== "preview"
+            ? { step: "blocked", error: "Unexpected reply." }
+            : result.previewRefused
+              ? { step: "blocked", error: `Tradier's dry run refused it: ${result.previewError}` }
+              : result.foreignBlocked
+                ? { step: "blocked", error: FOREIGN_WARNING }
+                : { step: "ready" };
+        setStates((before) => before.map((old, i) => (i === index ? state : old)));
+      }
+      setStage("ready");
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [account, items]);
+
+  const send = async () => {
+    setStage("sending");
+    let stopped = false;
+    for (const [index, { ticket }] of items.entries()) {
+      if (states[index].step !== "ready") continue;
+      if (stopped) {
+        setItem(index, { step: "held-back" });
+        continue;
+      }
+      setItem(index, { step: "sending" });
+      const result = await callApi<SubmitResponse>(withAccount("/orders", account), { method: "POST", body: { ticket, preview: false, acknowledgeForeign: false } });
+      if (result.ok) {
+        setItem(index, { step: "sent", message: result.mode === "placed" ? result.message : "Unexpected reply." });
+        continue;
+      }
+      const unknown = result.kind === "unknown" || result.kind === "network";
+      setItem(index, { step: unknown ? "unknown" : "failed", error: result.kind === "network" ? LOST_CONNECTION : result.error });
+      stopped = unknown || result.kind === "rate-limit";
+    }
+    setStage("done");
+    onDone();
+  };
+
+  const busy = stage === "sending";
+  const ready = states.filter((state) => state.step === "ready").length;
+  const sent = states.filter((state) => state.step === "sent").length;
+  return (
+    <Modal title={`Close ${items.length} selected`} account={account} busy={busy} onClose={onClose}>
+      <p className="text-sm text-slate-700">
+        {stage === "done"
+          ? `${sent} of ${items.length} sent. They show in Today's orders as this page's.`
+          : `Each is its own MARKET order on your ${account === "live" ? "LIVE account (real money)" : "paper account"}, sent one after another. The fill price is whatever the market gives.`}
+      </p>
+      <ol className="max-h-80 space-y-2 overflow-auto">
+        {items.map(({ title, ticket }, index) => (
+          <li key={index} className="rounded-xl border border-slate-200 px-3 py-2 text-sm">
+            <p className="font-semibold">{title}</p>
+            <p className="text-slate-700">{describeTicket(ticket, account).replace(DESCRIPTION_HEAD_RE, "").replace(/\?$/, "")}</p>
+            <ItemStatus state={states[index]} />
+          </li>
+        ))}
+      </ol>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" className={smallButton} disabled={busy} onClick={onClose}>
+          {stage === "done" ? "Close" : "Cancel"}
+        </button>
+        {stage !== "done" && (
+          <button type="button" className={confirmButton(account)} disabled={stage !== "ready" || ready === 0} onClick={() => void send()}>
+            {busy ? "Sending…" : stage === "checking" ? "Checking…" : `Send ${ready} ${accountWord(account)} order${ready === 1 ? "" : "s"}`}
+          </button>
+        )}
+      </div>
     </Modal>
   );
 }

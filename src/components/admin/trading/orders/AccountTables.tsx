@@ -1,18 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { DESCRIPTION_HEAD_RE, isOptionSymbol, isPendingStatus, sideWords, type Ownership } from "@/lib/tradier-orders";
+import { DESCRIPTION_HEAD_RE, isOptionSymbol, isPendingStatus, parseOcc, sideWords, type CloseLeg } from "@/lib/tradier-orders";
 import type { AttemptRow, OrderRow, PositionRow } from "@/lib/tradier-orders-api";
-import { card, clock, dollars, pnlTone, price, signedDollars, smallButton, toggle } from "./client";
+import { card, clock, closeItems, dollars, pnlTone, price, primaryButton, signedDollars, smallButton, toggle, type CloseItem } from "./client";
 
-export function OwnerBadge({ ownership }: { ownership: Ownership }) {
-  const styles: Record<Ownership, [string, string]> = {
-    own: ["This page", "bg-blue-100 text-blue-900"],
-    mixed: ["Partly this page", "bg-indigo-100 text-indigo-900"],
-    other: ["Other / automated", "bg-slate-100 text-slate-600"],
-  };
-  const [text, style] = styles[ownership];
-  return <span className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${style}`}>{text}</span>;
+function OwnerBadge({ own }: { own: boolean }) {
+  return (
+    <span
+      className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${own ? "bg-blue-100 text-blue-900" : "bg-slate-100 text-slate-600"}`}
+    >
+      {own ? "This page" : "Other / automated"}
+    </span>
+  );
 }
 
 function StatusText({ status }: { status: string }) {
@@ -42,6 +42,8 @@ function StaleNote({ error, hasData }: { error: string | null; hasData: boolean 
 
 const th = "whitespace-nowrap px-2 py-1.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-500";
 const td = "whitespace-nowrap px-2 py-1.5 align-top text-sm text-slate-800";
+/** A leg's line under its order's row. */
+const legTd = "whitespace-nowrap px-2 pb-1 align-top text-xs text-slate-500";
 
 function sideText(row: OrderRow): string {
   const { order } = row;
@@ -85,7 +87,7 @@ function PnlCell({ row }: { row: OrderRow }) {
  * Today's orders: every order on the account today, marked as this page's or
  * another's, plus this page's attempts Tradier never listed. This page's own
  * orders show their P/L, a Cancel button while working and a Close button
- * while a single-leg fill is still open.
+ * while what they opened is still open (a spread's legs close together).
  */
 export function TodaysOrders({
   orders,
@@ -100,7 +102,7 @@ export function TodaysOrders({
   error: string | null;
   logError: string | null;
   onCancel: (row: OrderRow) => void;
-  onClose: (row: OrderRow) => void;
+  onClose: (items: CloseItem[]) => void;
 }) {
   const [show, setShow] = useState<"mine" | "all">("mine");
   const all = orders ?? [];
@@ -171,7 +173,7 @@ export function TodaysOrders({
                   <td className={td}>—</td>
                   <td className={td} />
                   <td className={td}>
-                    <OwnerBadge ownership="own" />
+                    <OwnerBadge own />
                   </td>
                   <td className={td}>—</td>
                   <td className={`${td} font-mono text-xs`}>{attempt.tag ?? "—"}</td>
@@ -198,16 +200,16 @@ export function TodaysOrders({
                             Cancel
                           </button>
                         )}
-                        {row.closable && (
-                          <button type="button" className={smallButton} onClick={() => onClose(row)}>
-                            Close {Math.abs(row.closable.quantity)}
+                        {row.closable.length > 0 && (
+                          <button type="button" className={smallButton} onClick={() => onClose(closeItems(`Order ${row.order.id}`, row.closable))}>
+                            Close {Math.max(...row.closable.map((leg) => Math.abs(leg.quantity)))}
                           </button>
                         )}
                       </div>
                     )}
                   </td>
                   <td className={td}>
-                    <OwnerBadge ownership={row.own ? "own" : "other"} />
+                    <OwnerBadge own={row.own} />
                   </td>
                   <td className={`${td} tabular-nums`}>{row.order.id}</td>
                   <td className={`${td} font-mono text-xs`}>{row.order.tag ?? "—"}</td>
@@ -218,14 +220,51 @@ export function TodaysOrders({
           </table>
         </div>
       )}
-      {mine.some((row) => row.own && row.order.class === "multileg" && (row.pnl?.openQuantity ?? 0) > 0) && (
-        <p className="mt-2 text-xs text-slate-500">Spreads have no Close button here: close their legs from Open positions below.</p>
-      )}
     </section>
   );
 }
 
-/** Open positions with marks and P/L; Close (at market) only for what this page opened. */
+/** The positions one order opened, shown as one row (its legs under it). */
+interface PositionGroup {
+  key: string;
+  orderId: string | null;
+  own: boolean;
+  rows: PositionRow[];
+  /** What closing it closes; empty when nothing of it can be closed from here. */
+  legs: CloseLeg[];
+}
+
+/** Positions grouped by the order that opened them: this page's first, then newest order first, then those without a known order. */
+function groupByOrder(positions: PositionRow[]): PositionGroup[] {
+  const groups = new Map<string, PositionGroup>();
+  for (const row of [...positions].sort((a, b) => a.label.localeCompare(b.label))) {
+    const key = row.orderId ? `order-${row.orderId}` : `${row.own ? "own" : "other"}-${row.symbol}`;
+    const group = groups.get(key) ?? { key, orderId: row.orderId, own: row.own, rows: [], legs: [] };
+    group.rows.push(row);
+    if (row.closable !== 0) group.legs.push({ symbol: row.symbol, quantity: row.closable });
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => Number(b.own) - Number(a.own) || Number(b.orderId ?? 0) - Number(a.orderId ?? 0));
+}
+
+/** "SPXW 2026-12-11 6100 C / 6150 C" for legs of one expiration, else how many contracts. */
+function groupLabel(rows: PositionRow[]): string {
+  if (rows.length === 1) return rows[0].label;
+  const legs = rows.map((row) => parseOcc(row.symbol));
+  const first = legs[0];
+  if (!first || !legs.every((leg) => leg?.root === first.root && leg.expiration === first.expiration)) return `${rows.length} contracts`;
+  return `${first.root} ${first.expiration} ${legs.map((leg) => `${leg!.strike} ${leg!.right === "call" ? "C" : "P"}`).join(" / ")}`;
+}
+
+function sumOrNull(values: (number | null)[]): number | null {
+  return values.some((value) => value === null) ? null : values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+}
+
+/**
+ * Open positions with marks and P/L, one row per order number. Only what this
+ * page opened can be closed (at market): one order with its Close button, or
+ * several ticked ones with Close selected.
+ */
 export function OpenPositions({
   positions,
   error,
@@ -235,78 +274,155 @@ export function OpenPositions({
   positions: PositionRow[] | null;
   error: string | null;
   quotesError: string | null;
-  onClose: (row: PositionRow) => void;
+  onClose: (items: CloseItem[]) => void;
 }) {
-  const rows = [...(positions ?? [])].sort((a, b) => (a.ownership === b.ownership ? a.label.localeCompare(b.label) : a.ownership === "other" ? 1 : -1));
-  const total = rows.reduce((sum, row) => sum + (row.pnl ?? 0), 0);
-  const ownTotal = rows.filter((row) => row.ownership === "own").reduce((sum, row) => sum + (row.pnl ?? 0), 0);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const groups = groupByOrder(positions ?? []);
+  const closable = groups.filter((group) => group.legs.length > 0);
+  // Ticks of rows that are gone (closed) or closing already no longer count.
+  const selected = closable.filter((group) => ticked.has(group.key));
+  const total = (positions ?? []).reduce((sum, row) => sum + (row.pnl ?? 0), 0);
+  const ownTotal = (positions ?? []).filter((row) => row.own).reduce((sum, row) => sum + (row.pnl ?? 0), 0);
+  const tick = (keys: string[], on: boolean) =>
+    setTicked((before) => {
+      const next = new Set(before);
+      for (const key of keys) {
+        if (on) next.add(key);
+        else next.delete(key);
+      }
+      return next;
+    });
+  const close = (which: PositionGroup[]) => onClose(which.flatMap((group) => closeItems(group.orderId ? `Order ${group.orderId}` : groupLabel(group.rows), group.legs)));
+
   return (
     <section className={card} aria-labelledby="open-positions">
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 id="open-positions" className="text-base font-semibold text-slate-900">
           Open positions
         </h2>
-        {positions && positions.length > 0 && (
-          <p className="text-sm text-slate-600">
-            Unrealised P/L: <span className={`font-semibold ${pnlTone(total)}`}>{signedDollars(total)}</span> (this page&apos;s:{" "}
-            <span className={`font-semibold ${pnlTone(ownTotal)}`}>{signedDollars(ownTotal)}</span>)
-          </p>
+        {groups.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-sm text-slate-600">
+              Unrealised P/L: <span className={`font-semibold ${pnlTone(total)}`}>{signedDollars(total)}</span> (this page&apos;s:{" "}
+              <span className={`font-semibold ${pnlTone(ownTotal)}`}>{signedDollars(ownTotal)}</span>)
+            </p>
+            <button type="button" className={primaryButton} disabled={selected.length === 0} onClick={() => close(selected)}>
+              Close selected ({selected.length})
+            </button>
+          </div>
         )}
       </div>
       <StaleNote error={error} hasData={positions !== null} />
       {quotesError && <p className="mb-3 text-sm text-amber-800">{quotesError}</p>}
       {positions === null ? (
         <p className="text-sm text-slate-500">Not read yet.</p>
-      ) : rows.length === 0 ? (
+      ) : groups.length === 0 ? (
         <p className="text-sm text-slate-500">The account is flat (Tradier reports no positions).</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="min-w-full">
-            <thead>
-              <tr>
-                <th className={th}>Contract</th>
-                <th className={`${th} text-right`}>Qty</th>
-                <th className={`${th} text-right`}>Cost basis</th>
-                <th className={`${th} text-right`}>Mark</th>
-                <th className={`${th} text-right`}>P/L</th>
-                <th className={th}>Owner</th>
-                <th className={th}>
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {rows.map((row) => {
-                const shortStock = !isOptionSymbol(row.symbol) && row.quantity < 0;
-                return (
-                  <tr key={row.symbol}>
-                    <td className={td}>{row.label}</td>
-                    <td className={`${td} text-right tabular-nums`}>{row.quantity}</td>
-                    <td className={`${td} text-right tabular-nums`}>{dollars(row.costBasis)}</td>
-                    <td className={`${td} text-right tabular-nums`}>{price(row.last)}</td>
-                    <td className={`${td} text-right font-semibold tabular-nums ${pnlTone(row.pnl)}`}>{signedDollars(row.pnl)}</td>
-                    <td className={td}>
-                      <OwnerBadge ownership={row.ownership} />
-                      {row.ownership === "mixed" && <span className="ml-1 text-xs text-slate-500">({Math.abs(row.own)} of {Math.abs(row.quantity)})</span>}
-                    </td>
-                    <td className={td}>
-                      {row.ownership !== "other" &&
-                        (shortStock ? (
-                          <span className="text-xs text-slate-500">Short stock is not closed here</span>
-                        ) : (
-                          <button type="button" className={smallButton} onClick={() => onClose(row)}>
-                            {row.ownership === "mixed" ? `Close mine (${Math.abs(row.own)})` : "Close"}
-                          </button>
-                        ))}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="overflow-x-auto">
+            <table className="min-w-full">
+              <thead>
+                <tr>
+                  <th className={th}>
+                    <input
+                      type="checkbox"
+                      aria-label="Select every order that can be closed"
+                      checked={closable.length > 0 && selected.length === closable.length}
+                      disabled={closable.length === 0}
+                      onChange={(e) => tick(closable.map((group) => group.key), e.target.checked)}
+                    />
+                  </th>
+                  <th className={th}>Order id</th>
+                  <th className={th}>Contract</th>
+                  <th className={`${th} text-right`}>Qty</th>
+                  <th className={`${th} text-right`}>Cost basis</th>
+                  <th className={`${th} text-right`}>Mark</th>
+                  <th className={`${th} text-right`}>P/L</th>
+                  <th className={th}>Owner</th>
+                  <th className={th}>
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              {groups.map((group) => (
+                <GroupRows
+                  key={group.key}
+                  group={group}
+                  ticked={group.legs.length > 0 && ticked.has(group.key)}
+                  onTick={(on) => tick([group.key], on)}
+                  onClose={() => close([group])}
+                />
+              ))}
+            </table>
+          </div>
+          <p className="mt-2 text-xs text-slate-500">
+            Contracts opened by the same order are one row. Only orders placed from this page can be ticked and closed here. An order id of — means Tradier no
+            longer lists the order that opened it (it lists only today&apos;s).
+          </p>
+        </>
       )}
     </section>
+  );
+}
+
+/** One order's positions: the merged row, then a line per leg when there are several. */
+function GroupRows({ group, ticked, onTick, onClose }: { group: PositionGroup; ticked: boolean; onTick: (on: boolean) => void; onClose: () => void }) {
+  const { rows } = group;
+  const single = rows.length === 1 ? rows[0] : null;
+  const name = groupLabel(rows);
+  const count = Math.abs(rows[0].quantity);
+  const pnl = sumOrNull(rows.map((row) => row.pnl));
+  const canClose = group.legs.length > 0;
+  return (
+    <tbody className={`border-t border-slate-200 ${ticked ? "bg-blue-50" : ""}`}>
+      <tr>
+        <td className={td}>
+          <input
+            type="checkbox"
+            aria-label={`Select ${group.orderId ? `order ${group.orderId}, ` : ""}${name}`}
+            title={canClose ? undefined : group.own ? "Nothing left to close here" : "Not placed from this page"}
+            checked={ticked}
+            disabled={!canClose}
+            onChange={(e) => onTick(e.target.checked)}
+          />
+        </td>
+        <td className={`${td} tabular-nums`}>{group.orderId ?? "—"}</td>
+        <td className={`${td} ${single ? "" : "font-semibold"}`}>{name}</td>
+        <td className={`${td} text-right tabular-nums`}>{single ? single.quantity : rows.every((row) => Math.abs(row.quantity) === count) ? count : "—"}</td>
+        <td className={`${td} text-right tabular-nums`}>{dollars(sumOrNull(rows.map((row) => row.costBasis)))}</td>
+        <td className={`${td} text-right tabular-nums`}>{single ? price(single.last) : ""}</td>
+        <td className={`${td} text-right font-semibold tabular-nums ${pnlTone(pnl)}`}>{signedDollars(pnl)}</td>
+        <td className={td}>
+          <OwnerBadge own={group.own} />
+        </td>
+        <td className={td}>
+          {canClose ? (
+            <button type="button" className={smallButton} onClick={onClose}>
+              Close
+            </button>
+          ) : (
+            group.own && (
+              <span className="text-xs text-slate-500">
+                {single && !isOptionSymbol(single.symbol) && single.quantity < 0 ? "Short stock is not closed here" : "Close order working"}
+              </span>
+            )
+          )}
+        </td>
+      </tr>
+      {!single &&
+        rows.map((row) => (
+          <tr key={row.symbol}>
+            <td className={legTd} colSpan={2} />
+            <td className={`${legTd} pl-5`}>{row.label}</td>
+            <td className={`${legTd} text-right tabular-nums`}>{row.quantity}</td>
+            <td className={`${legTd} text-right tabular-nums`}>{dollars(row.costBasis)}</td>
+            <td className={`${legTd} text-right tabular-nums`}>{price(row.last)}</td>
+            <td className={`${legTd} text-right tabular-nums ${pnlTone(row.pnl)}`}>{signedDollars(row.pnl)}</td>
+            <td className={legTd} colSpan={2} />
+          </tr>
+        ))}
+    </tbody>
   );
 }
 
@@ -368,7 +484,7 @@ export function PendingOrders({
                       <StatusText status={order.status} />
                     </td>
                     <td className={td}>
-                      <OwnerBadge ownership={row.own ? "own" : "other"} />
+                      <OwnerBadge own={row.own} />
                     </td>
                     <td className={td}>
                       {row.own && (

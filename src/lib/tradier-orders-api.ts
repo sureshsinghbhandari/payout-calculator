@@ -3,7 +3,7 @@
  * send back to the page. Shapes only; no secrets ever appear in them (the
  * account id only masked, never the token).
  */
-import type { BrokerOrder, ChainOption, HeldConflict, OrderPnl, Ownership, Position, Quote, TradierAccountKind } from "./tradier-orders";
+import type { BrokerOrder, ChainOption, CloseLeg, HeldConflict, OrderPnl, Position, Quote, TradierAccountKind } from "./tradier-orders";
 
 /** One account the page can use, as the page gets it (id masked). */
 export interface AccountChoice {
@@ -51,16 +51,20 @@ export interface Balances {
   totalEquity: number | null;
 }
 
+/** A held position, or the part of it one order opened (the cost is then shared out per contract). */
 export interface PositionRow extends Position {
+  /** The order that opened it; null when that order is not known (e.g. another app's, from an earlier day). */
+  orderId: string | null;
   label: string;
   multiplier: number;
   last: number | null;
   bid: number | null;
   ask: number | null;
   pnl: number | null;
-  ownership: Ownership;
-  /** The signed part this page opened. */
-  own: number;
+  /** Opened by this page. */
+  own: boolean;
+  /** What a Close button closes, signed: this page's own part that no working order is closing already. */
+  closable: number;
 }
 
 export interface OrderRow {
@@ -74,8 +78,8 @@ export interface OrderRow {
   editBlocked: string | null;
   /** This page's own orders only: realised and open P/L from its fills (null for other orders, or when it could not be worked out). */
   pnl: OrderPnl | null;
-  /** This page's own filled single-leg order still open: what the Close button closes (signed like the position). */
-  closable: { symbol: string; quantity: number } | null;
+  /** This page's own filled orders: the legs still open that a Close button closes, signed (empty when there is nothing to close). */
+  closable: CloseLeg[];
 }
 
 /** One of this page's attempts today that is not on Tradier's order list (refused, not placed, or outcome unknown). */

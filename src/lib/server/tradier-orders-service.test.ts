@@ -221,8 +221,8 @@ describe("Trading orders service (Tradier mocked over HTTP)", () => {
     if (!orders.ok || !positions.ok) throw new Error("parts failed");
     expect(orders.value.find((o) => o.order.id === "900")?.own).toBe(true);
     expect(orders.value.find((o) => o.order.id === "901")?.own).toBe(false);
-    expect(positions.value.find((p) => p.symbol === CALL)).toMatchObject({ ownership: "own", own: 2, pnl: 120 });
-    expect(positions.value.find((p) => p.symbol !== CALL)?.ownership).toBe("other");
+    expect(positions.value.find((p) => p.symbol === CALL)).toMatchObject({ orderId: "900", own: true, closable: 2, pnl: 120 });
+    expect(positions.value.find((p) => p.symbol !== CALL)).toMatchObject({ orderId: "901", own: false, closable: 0 });
   });
 
   it("a cancel that loses to a fill re-reads the order and says it filled", async () => {

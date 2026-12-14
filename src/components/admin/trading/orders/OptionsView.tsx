@@ -231,11 +231,11 @@ function Ladder({
           {options.map((o) => {
             const mark = marks[o.symbol];
             const isSelected = selected === o.symbol;
-            // The background only says where the strike is: ATM light green, OTM very light red, ITM white.
+            // The background only says where the strike is: ITM green, ATM a lighter green with a green edge, OTM white.
             // The picked contract and a spread's legs get a bar on the strike cell instead, so they never hide the green.
             const money = moneyness(o);
             const tone =
-              money === "atm" ? "bg-green-100 hover:bg-green-200" : money === "otm" ? "bg-red-50/70 hover:bg-red-100/70" : "hover:bg-slate-50";
+              money === "atm" ? "bg-green-100 hover:bg-green-200" : money === "itm" ? "bg-green-200 hover:bg-green-300" : "hover:bg-slate-50";
             const bar = mark === "short" ? "border-l-red-500" : mark === "long" ? "border-l-emerald-500" : isSelected ? "border-l-blue-500" : "border-l-transparent";
             return (
               <tr
@@ -269,10 +269,10 @@ function Ladder({
             <span className="inline-block h-3 w-3 rounded-sm border border-green-500 bg-green-100" aria-hidden /> ATM
           </span>
           <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded-sm border border-red-200 bg-red-50/70" aria-hidden /> OTM
+            <span className="inline-block h-3 w-3 rounded-sm border border-slate-300 bg-white" aria-hidden /> OTM
           </span>
           <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded-sm border border-slate-200 bg-white" aria-hidden /> ITM
+            <span className="inline-block h-3 w-3 rounded-sm border border-green-300 bg-green-200" aria-hidden /> ITM
           </span>
         </p>
       )}

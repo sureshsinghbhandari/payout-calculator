@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { TradierAccountKind } from "@/lib/tradier-orders";
+import { closeTickets, type CloseLeg, type Ticket, type TradierAccountKind } from "@/lib/tradier-orders";
 import type { ApiFailure } from "@/lib/tradier-orders-api";
 
 /**
@@ -209,6 +209,19 @@ export function useChoices(): [SavedChoices, (patch: Partial<SavedChoices>) => v
     window.dispatchEvent(new Event(CHOICES_CHANGED));
   }, []);
   return [choices, update];
+}
+
+// ---------------------------------------------------------------- Closing
+
+/** One order that closes something, and what it is shown as. */
+export interface CloseItem {
+  title: string;
+  ticket: Ticket;
+}
+
+/** The orders that close these legs: one when they can go together (a spread), else one each. */
+export function closeItems(title: string, legs: CloseLeg[]): CloseItem[] {
+  return closeTickets(legs).map((ticket) => ({ title, ticket }));
 }
 
 // ---------------------------------------------------------------- Formatting

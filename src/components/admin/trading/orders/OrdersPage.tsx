@@ -15,10 +15,10 @@ import type {
   QuotesResponse,
 } from "@/lib/tradier-orders-api";
 import { OpenPositions, PendingOrders, TodaysOrders } from "./AccountTables";
-import { CancelDialog, EditDialog, SubmitDialog } from "./Dialogs";
+import { CancelDialog, CloseManyDialog, EditDialog, SubmitDialog } from "./Dialogs";
 import { OptionsView } from "./OptionsView";
 import { StocksView } from "./StocksView";
-import { callApi, card, clock, dollars, input, label, price, smallButton, toggle, useChoices, usePoll, withAccount, type PollOutcome } from "./client";
+import { callApi, card, clock, dollars, input, label, price, smallButton, toggle, useChoices, usePoll, withAccount, type CloseItem, type PollOutcome } from "./client";
 
 /** The account parts as the page shows them: each the last good read, with the error of the latest read when it failed (stale). */
 interface AccountView {
@@ -39,6 +39,7 @@ interface AccountView {
 type DialogState =
   | null
   | { type: "submit"; account: TradierAccountKind; ticket: Ticket; key: number }
+  | { type: "close-many"; account: TradierAccountKind; items: CloseItem[]; key: number }
   | { type: "edit"; account: TradierAccountKind; row: OrderRow }
   | { type: "cancel"; account: TradierAccountKind; row: OrderRow };
 
@@ -134,6 +135,10 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
 
   const refreshChain = async (): Promise<ChainOption[] | null> => (await chain.refresh())?.options ?? null;
   const submit = (ticket: Ticket) => setDialog({ type: "submit", account: kind, ticket, key: Date.now() });
+  const close = (items: CloseItem[]) => {
+    if (items.length === 1) submit(items[0].ticket);
+    else if (items.length > 1) setDialog({ type: "close-many", account: kind, items, key: Date.now() });
+  };
   const afterAction = () => void accountPoll.refresh();
   const switchAccount = (next: TradierAccountKind) => {
     if (next === kind) return;
@@ -344,13 +349,14 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
         error={wholeError ?? acct?.ordersError ?? null}
         logError={acct?.logError ?? null}
         onCancel={(row) => setDialog({ type: "cancel", account: kind, row })}
-        onClose={(row) => row.closable && submit({ kind: "close", symbol: row.closable.symbol, quantity: row.closable.quantity })}
+        onClose={close}
       />
       <OpenPositions
+        key={kind}
         positions={acct?.positions ?? null}
         error={wholeError ?? acct?.positionsError ?? null}
         quotesError={acct?.quotesError ?? null}
-        onClose={(row) => submit({ kind: "close", symbol: row.symbol, quantity: row.ownership === "own" ? row.quantity : row.own })}
+        onClose={close}
       />
       <PendingOrders
         orders={acct?.orders ?? null}
@@ -361,6 +367,9 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
       <p className="text-xs text-slate-500">Positions and orders refresh every 10 s while this tab is visible; nothing is read while it is hidden.</p>
 
       {dialog?.type === "submit" && <SubmitDialog key={dialog.key} account={dialog.account} ticket={dialog.ticket} onClose={() => setDialog(null)} onDone={afterAction} />}
+      {dialog?.type === "close-many" && (
+        <CloseManyDialog key={dialog.key} account={dialog.account} items={dialog.items} onClose={() => setDialog(null)} onDone={afterAction} />
+      )}
       {dialog?.type === "edit" && <EditDialog account={dialog.account} row={dialog.row} onClose={() => setDialog(null)} onDone={afterAction} />}
       {dialog?.type === "cancel" && <CancelDialog account={dialog.account} row={dialog.row} onClose={() => setDialog(null)} onDone={afterAction} />}
     </div>

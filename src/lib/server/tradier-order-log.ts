@@ -41,7 +41,7 @@ export interface OrderLogEntry {
   /** Username of the admin who clicked. */
   by: string;
   action: LogAction;
-  /** Ticket kind (option, spread, stock, close) or the edited order's class. */
+  /** Ticket kind (option, spread, stock, close, close-legs) or the edited order's class. */
   kind: string;
   /** The ext- tag sent with a placed order; null for edits and cancels. */
   tag: string | null;

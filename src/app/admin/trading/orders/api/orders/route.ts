@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
     return respond({ status: 400, body: { ok: false, error: "Invalid request." } });
   }
   const ticket = body?.ticket;
-  if (!ticket || typeof ticket !== "object" || !["option", "spread", "stock", "close"].includes(String((ticket as { kind?: unknown }).kind))) {
+  if (!ticket || typeof ticket !== "object" || !["option", "spread", "stock", "close", "close-legs"].includes(String((ticket as { kind?: unknown }).kind))) {
     return respond({ status: 400, body: { ok: false, error: "Invalid order ticket." } });
   }
   return respond(

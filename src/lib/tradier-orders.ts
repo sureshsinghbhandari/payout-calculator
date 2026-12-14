@@ -294,14 +294,43 @@ export interface StockTicket {
   stopLoss: number | null;
 }
 
-/** Close (part of) a position at market. `quantity` is signed like the position being closed. */
-export interface CloseTicket {
-  kind: "close";
+/** Part of a held position to close; `quantity` is signed like the position. */
+export interface CloseLeg {
   symbol: string;
   quantity: number;
 }
 
-export type Ticket = OptionTicket | SpreadTicket | StockTicket | CloseTicket;
+/** Close (part of) one position at market. */
+export interface CloseTicket extends CloseLeg {
+  kind: "close";
+}
+
+/** Close the option legs of one spread together, as one multi-leg market order. */
+export interface CloseLegsTicket {
+  kind: "close-legs";
+  legs: CloseLeg[];
+}
+
+export type Ticket = OptionTicket | SpreadTicket | StockTicket | CloseTicket | CloseLegsTicket;
+
+/** The held positions a ticket closes (empty for a ticket that opens something). */
+export function closingLegs(ticket: Ticket): CloseLeg[] {
+  return ticket.kind === "close" ? [ticket] : ticket.kind === "close-legs" ? ticket.legs : [];
+}
+
+/** Tradier takes 2 to 4 legs in one multi-leg order. */
+const MAX_LEGS = 4;
+
+/**
+ * The tickets that close these positions: one multi-leg order when they are
+ * option legs on the same underlying, otherwise one order each (short legs
+ * first, so a short is never left without its long).
+ */
+export function closeTickets(legs: CloseLeg[]): Ticket[] {
+  const together: CloseLegsTicket = { kind: "close-legs", legs: legs.map(({ symbol, quantity }) => ({ symbol, quantity })) };
+  if (ticketProblems(together).length === 0) return [together];
+  return [...legs].sort((a, b) => a.quantity - b.quantity).map(({ symbol, quantity }) => ({ kind: "close", symbol, quantity }));
+}
 
 /** Upper bounds against a slipped finger; Tradier's own limits still apply. */
 export const MAX_OPTION_CONTRACTS = 500;
@@ -355,6 +384,16 @@ function shapeProblems(entry: unknown, bracket: unknown): string | null {
   if (entry !== "limit" && entry !== "market") return "Unknown order type.";
   if (bracket !== "none" && bracket !== "oto" && bracket !== "otoco") return "Unknown bracket.";
   return null;
+}
+
+function closeLegProblems(leg: CloseLeg): string[] {
+  if (!leg || typeof leg.symbol !== "string") return ["Unknown position."];
+  const option = isOptionSymbol(leg.symbol);
+  if (!option && !isStockSymbol(leg.symbol)) return ["Unknown position."];
+  if (!Number.isInteger(leg.quantity) || leg.quantity === 0) return ["Nothing to close."];
+  if (!option && leg.quantity < 0) return ["A short stock position is not closed from this page."];
+  const max = option ? MAX_OPTION_CONTRACTS : MAX_STOCK_SHARES;
+  return Math.abs(leg.quantity) > max ? [`At most ${max.toLocaleString("en-US")} per order from this page.`] : [];
 }
 
 /** Everything wrong with a ticket, in words (empty when it may be sent). The server checks this again. */
@@ -413,14 +452,16 @@ export function ticketProblems(ticket: Ticket): string[] {
       problems.push(...bracketProblems(ticket.bracket, reference, ticket.takeProfit, ticket.stopLoss, "stock"));
       return problems;
     }
-    case "close": {
-      if (typeof ticket.symbol !== "string") return ["Unknown position."];
-      const option = isOptionSymbol(ticket.symbol);
-      if (!option && !isStockSymbol(ticket.symbol)) return ["Unknown position."];
-      if (!Number.isInteger(ticket.quantity) || ticket.quantity === 0) return ["Nothing to close."];
-      if (!option && ticket.quantity < 0) return ["A short stock position is not closed from this page."];
-      const max = option ? MAX_OPTION_CONTRACTS : MAX_STOCK_SHARES;
-      return Math.abs(ticket.quantity) > max ? [`At most ${max.toLocaleString("en-US")} per order from this page.`] : [];
+    case "close":
+      return closeLegProblems(ticket);
+    case "close-legs": {
+      if (!Array.isArray(ticket.legs) || ticket.legs.length < 2 || ticket.legs.length > MAX_LEGS) return [`A spread is closed with 2 to ${MAX_LEGS} legs.`];
+      const problems = ticket.legs.flatMap(closeLegProblems);
+      if (problems.length > 0) return problems;
+      if (!ticket.legs.every((leg) => isOptionSymbol(leg.symbol))) return ["Only option legs are closed together."];
+      if (new Set(ticket.legs.map((leg) => leg.symbol)).size !== ticket.legs.length) return ["Each leg must be a different contract."];
+      if (new Set(ticket.legs.map((leg) => optionUnderlying(leg.symbol))).size > 1) return ["The legs must be on the same underlying."];
+      return [];
     }
   }
 }
@@ -547,16 +588,32 @@ export function buildOrderParams(ticket: Ticket, tag: string): OrderParams {
           class: "option",
           symbol: optionUnderlying(ticket.symbol),
           option_symbol: ticket.symbol,
-          side: ticket.quantity > 0 ? "sell_to_close" : "buy_to_close",
+          side: closeSide(ticket),
           quantity: qty,
           type: "market",
           duration: "day",
           tag,
         };
       }
-      return { class: "equity", symbol: ticket.symbol, side: "sell", quantity: qty, type: "market", duration: "day", tag };
+      return { class: "equity", symbol: ticket.symbol, side: closeSide(ticket), quantity: qty, type: "market", duration: "day", tag };
+    }
+    case "close-legs": {
+      const params: OrderParams = { class: "multileg", symbol: optionUnderlying(ticket.legs[0].symbol), type: "market", duration: "day" };
+      ticket.legs.forEach((leg, i) => {
+        params[`option_symbol[${i}]`] = leg.symbol;
+        params[`side[${i}]`] = closeSide(leg);
+        params[`quantity[${i}]`] = String(Math.abs(leg.quantity));
+      });
+      params.tag = tag;
+      return params;
     }
   }
+}
+
+/** The side that closes a held position. */
+function closeSide(leg: CloseLeg): OrderSide {
+  if (!isOptionSymbol(leg.symbol)) return "sell";
+  return leg.quantity > 0 ? "sell_to_close" : "buy_to_close";
 }
 
 /** The legs of a ticket that trade against what the account holds right away (a bracket's TP / SL only close what its entry opens). */
@@ -572,13 +629,8 @@ export function immediateLegs(ticket: Ticket): { symbol: string; side: OrderSide
     case "stock":
       return [{ symbol: ticket.symbol, side: ticket.bracket === "none" ? ticket.side : "buy", quantity: ticket.quantity }];
     case "close":
-      return [
-        {
-          symbol: ticket.symbol,
-          side: isOptionSymbol(ticket.symbol) ? (ticket.quantity > 0 ? "sell_to_close" : "buy_to_close") : "sell",
-          quantity: Math.abs(ticket.quantity),
-        },
-      ];
+    case "close-legs":
+      return closingLegs(ticket).map((leg) => ({ symbol: leg.symbol, side: closeSide(leg), quantity: Math.abs(leg.quantity) }));
   }
 }
 
@@ -651,6 +703,10 @@ export function describeTicket(ticket: Ticket, account: TradierAccountKind = "li
     case "close": {
       const [leg] = immediateLegs(ticket);
       return `${head("market")} ${sideWords(leg.side)} ${leg.quantity} x ${contractLabel(ticket.symbol)} (close)?`;
+    }
+    case "close-legs": {
+      const legs = immediateLegs(ticket).map((leg) => `${sideWords(leg.side)} ${leg.quantity} x ${contractLabel(leg.symbol)}`);
+      return `${head("market")} ${legs.join(", ")} (close all ${legs.length} legs together)?`;
     }
   }
 }
@@ -794,13 +850,66 @@ export function ownedPart(held: number, ledger: number | null | undefined): numb
   return Math.sign(held) * Math.min(Math.abs(own), Math.abs(held));
 }
 
-export type Ownership = "own" | "mixed" | "other";
+/** What one order's fills did to one contract. */
+export interface OrderFill {
+  orderId: string;
+  symbol: string;
+  /** Signed: buys +, sells −. */
+  quantity: number;
+  /** Opened (or added to) a position, rather than closing one. */
+  opens: boolean;
+  /** When it filled (ms). */
+  at: number;
+}
 
-/** "own" when this page opened all of the position, "mixed" when only part of it, "other" when none. */
-export function positionOwnership(held: number, ledger: number | null | undefined): Ownership {
-  const own = Math.abs(ownedPart(held, ledger));
-  if (own === 0) return "other";
-  return own >= Math.abs(held) ? "own" : "mixed";
+/** The opening fills still open, oldest first: a later fill the other way uses up the oldest of the same contract. */
+export function openFills(fills: OrderFill[]): OrderFill[] {
+  const lots: OrderFill[] = [];
+  for (const fill of [...fills].sort((a, b) => a.at - b.at)) {
+    let left = fill.quantity;
+    for (const lot of lots) {
+      if (lot.symbol !== fill.symbol || lot.quantity * left >= 0) continue;
+      const used = Math.sign(left) * Math.min(Math.abs(lot.quantity), Math.abs(left));
+      lot.quantity += used;
+      left -= used;
+    }
+    // What is left of a closing fill closed something opened earlier than these fills go.
+    if (fill.opens && left !== 0) lots.push({ ...fill, quantity: left });
+  }
+  return lots.filter((lot) => lot.quantity !== 0);
+}
+
+/** The part of a held position one order opened. */
+export interface PositionPart {
+  /** Signed like the position. */
+  quantity: number;
+  own: boolean;
+  /** Null when no known order opened it (e.g. it was opened on an earlier day by another app). */
+  orderId: string | null;
+}
+
+/**
+ * Splits a held position (Tradier nets them per contract) by the order that
+ * opened it. `own` is this page's signed part of it (see ownedPart): it is
+ * matched to this page's open fills and the rest to the others', newest first.
+ */
+export function splitByOrder(position: Pick<Position, "symbol" | "quantity">, own: number, ownOpen: OrderFill[], otherOpen: OrderFill[]): PositionPart[] {
+  const parts: PositionPart[] = [];
+  const sign = Math.sign(position.quantity);
+  const take = (quantity: number, isOwn: boolean, open: OrderFill[]) => {
+    let left = Math.abs(quantity);
+    for (const fill of [...open].reverse()) {
+      if (left === 0) break;
+      if (fill.symbol !== position.symbol || Math.sign(fill.quantity) !== sign) continue;
+      const used = Math.min(left, Math.abs(fill.quantity));
+      parts.push({ quantity: sign * used, own: isOwn, orderId: fill.orderId });
+      left -= used;
+    }
+    if (left > 0) parts.push({ quantity: sign * left, own: isOwn, orderId: null });
+  };
+  take(own, true, ownOpen);
+  take(position.quantity - own, false, otherOpen);
+  return parts;
 }
 
 /** A contract an order touches that the account already holds. */
@@ -922,6 +1031,22 @@ export function isOpeningSide(side: string): boolean {
   return OPENING_SIDES.has(side);
 }
 
+/** Contracts still to fill in working orders that close something, per contract (a bracket's own exits do not count). */
+export function workingCloses(orders: BrokerOrder[]): Record<string, number> {
+  const working: Record<string, number> = {};
+  for (const order of orders) {
+    if (!isPendingStatus(order.status) || !["option", "equity", "multileg"].includes(order.class)) continue;
+    const legs = order.legs.length > 0 ? order.legs : [order];
+    for (const leg of legs) {
+      const symbol = leg.optionSymbol ?? leg.symbol;
+      if (!symbol || !leg.side || isOpeningSide(leg.side)) continue;
+      const left = (leg.quantity ?? order.quantity ?? 0) - executedQuantity(leg, order.legs.length > 0 ? order : null);
+      if (left > 0) working[symbol] = (working[symbol] ?? 0) + left;
+    }
+  }
+  return working;
+}
+
 export interface OrderPnl {
   /** Anything of it filled. */
   filled: boolean;
@@ -931,6 +1056,8 @@ export interface OrderPnl {
   unrealized: number | null;
   /** Contracts / shares still open (a spread counts once, not per leg). */
   openQuantity: number;
+  /** The same per contract, signed (short −). */
+  open: CloseLeg[];
   /** For a closing order: the opening orders its fills were matched to (its P/L is counted on those). */
   closes: string[];
   /** Part of it could not be priced: a fill without a price, a close of something not opened on today's list, or a position closed outside this page. */
@@ -975,7 +1102,7 @@ export function ownOrderPnl(
   now = Date.now(),
 ): Record<string, OrderPnl> {
   const result: Record<string, OrderPnl> = {};
-  const pnlOf = (id: string) => (result[id] ??= { filled: false, realized: 0, unrealized: 0, openQuantity: 0, closes: [], incomplete: false });
+  const pnlOf = (id: string) => (result[id] ??= { filled: false, realized: 0, unrealized: 0, openQuantity: 0, open: [], closes: [], incomplete: false });
   const lots: Lot[] = [];
 
   const sorted = [...orders].sort((a, b) => String(a.createDate ?? "").localeCompare(String(b.createDate ?? "")));
@@ -1039,14 +1166,15 @@ export function ownOrderPnl(
     if (lot.quantity === 0) continue;
     const own = pnlOf(lot.orderId);
     const perSymbol = openBySymbol.get(lot.orderId) ?? new Map<string, number>();
-    perSymbol.set(lot.symbol, (perSymbol.get(lot.symbol) ?? 0) + lot.quantity);
+    perSymbol.set(lot.symbol, (perSymbol.get(lot.symbol) ?? 0) + lot.sign * lot.quantity);
     openBySymbol.set(lot.orderId, perSymbol);
     const mark = marks[lot.symbol];
     if (!isNum(mark)) own.unrealized = null;
     else if (own.unrealized !== null) own.unrealized += lot.sign * (mark - lot.price) * lot.quantity * lot.multiplier;
   }
   for (const [id, value] of Object.entries(result)) {
-    value.openQuantity = Math.max(0, ...(openBySymbol.get(id)?.values() ?? []));
+    value.open = [...(openBySymbol.get(id) ?? [])].map(([symbol, quantity]) => ({ symbol, quantity }));
+    value.openQuantity = Math.max(0, ...value.open.map((leg) => Math.abs(leg.quantity)));
     value.realized = round2(value.realized);
     if (value.unrealized !== null) value.unrealized = round2(value.unrealized);
   }

@@ -18,7 +18,6 @@ import {
   ownedPart,
   parseOcc,
   pickLongStrike,
-  positionOwnership,
   spreadCredits,
   spreadEconomics,
   spreadProblems,
@@ -362,10 +361,10 @@ describe("positions: P/L and ownership", () => {
   });
 
   it("own / partly own / other", () => {
-    expect(positionOwnership(2, 2)).toBe("own");
-    expect(positionOwnership(5, 2)).toBe("mixed");
-    expect(positionOwnership(5, 0)).toBe("other");
-    expect(positionOwnership(-3, 2)).toBe("other");
+    expect(ownedPart(2, 2)).toBe(2);
+    expect(ownedPart(5, 2)).toBe(2);
+    expect(ownedPart(5, 0)).toBe(0);
+    expect(ownedPart(-3, 2)).toBe(0);
     expect(ownedPart(2, 5)).toBe(2);
     expect(ownedPart(-3, -1)).toBe(-1);
   });

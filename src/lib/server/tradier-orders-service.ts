@@ -20,6 +20,7 @@ import {
 import {
   buildModifyParams,
   buildOrderParams,
+  closingLegs,
   contractLabel,
   describeTicket,
   editBlockedReason,
@@ -28,20 +29,26 @@ import {
   immediateLegs,
   isAccountKind,
   isFinalStatus,
+  isOpeningSide,
   isOptionSymbol,
   isPendingStatus,
   makeTag,
   midPrice,
   multilegNetFill,
   multiplierFor,
+  openFills,
   ownedPart,
   ownOrderPnl,
-  positionOwnership,
+  round2,
+  sideSign,
+  splitByOrder,
   ticketProblems,
   ticketSymbols,
   unrealizedPnl,
+  workingCloses,
   type BrokerOrder,
   type OrderEdit,
+  type OrderFill,
   type OrderPnl,
   type Position,
   type Ticket,
@@ -53,6 +60,7 @@ import * as tradier from "./tradier";
 import {
   addLogEntry,
   ledgerQuantities,
+  orderFills,
   ownTags,
   readOrderLog,
   reconcileOrderLog,
@@ -65,7 +73,10 @@ import {
  * names: the LIVE account (shared with another app's automated strategies) or
  * the paper (sandbox) account. On either:
  *  - nothing here runs by itself; every order, edit or cancel is one admin's
- *    confirmed click, and there is no bulk action;
+ *    confirmed click (closing several ticked positions lists every order in
+ *    one confirmation, then sends them one by one through the same checks);
+ *  - a position is never closed twice: what this page's working orders are
+ *    already closing cannot be closed again;
  *  - positions are read fresh before every order, and an order that would
  *    reduce or flip a position this page did not open is refused unless the
  *    admin ticked the warning;
@@ -212,20 +223,51 @@ function orderSymbols(order: BrokerOrder): string[] {
 }
 
 /**
- * What the Close button of one of this page's own orders closes: the open part
- * of a filled single-leg order (or a bracket's entry), at most this page's
- * part of the held position. Spreads are closed from Open positions; short
- * stock is not closed here at all.
+ * How many of this page's part of a held position may still be closed: not
+ * what a working order is closing already, and short stock not at all.
  */
-function closableOf(order: BrokerOrder, pnl: OrderPnl | undefined, positions: Position[] | null, ledger: Record<string, number>): OrderRow["closable"] {
-  if (!pnl || pnl.openQuantity <= 0 || !positions || order.class === "multileg") return null;
-  const entry = order.legs.length > 0 ? order.legs[0] : order;
-  const symbol = entry.optionSymbol ?? entry.symbol;
-  if (!symbol) return null;
-  const held = positions.find((p) => p.symbol === symbol)?.quantity ?? 0;
-  const own = ownedPart(held, ledger[symbol]);
-  if (own === 0 || (!isOptionSymbol(symbol) && own < 0)) return null;
-  return { symbol, quantity: Math.sign(own) * Math.min(pnl.openQuantity, Math.abs(own)) };
+function closableCount(symbol: string, own: number, working: Record<string, number>): number {
+  if (!isOptionSymbol(symbol) && own < 0) return 0;
+  return Math.max(0, Math.abs(own) - (working[symbol] ?? 0));
+}
+
+/** What the Close button of one of this page's own orders closes: the legs it opened that are still open, at most this page's part of what is held. */
+function closableOf(pnl: OrderPnl | undefined, positions: Position[] | null, ledger: Record<string, number>, working: Record<string, number>): OrderRow["closable"] {
+  if (!pnl || !positions) return [];
+  return pnl.open.flatMap(({ symbol, quantity }) => {
+    const own = ownedPart(positions.find((p) => p.symbol === symbol)?.quantity ?? 0, ledger[symbol]);
+    if (Math.sign(own) !== Math.sign(quantity)) return [];
+    const count = Math.min(Math.abs(quantity), closableCount(symbol, own, working));
+    return count > 0 ? [{ symbol, quantity: Math.sign(quantity) * count }] : [];
+  });
+}
+
+/** What an order on today's list did to each contract. */
+function fillsOfOrder(order: BrokerOrder): OrderFill[] {
+  const legs = order.legs.length > 0 ? order.legs : [order];
+  return Object.entries(orderFills(order)).map(([symbol, quantity]) => ({
+    orderId: order.id,
+    symbol,
+    quantity,
+    opens: legs.some((leg) => (leg.optionSymbol ?? leg.symbol) === symbol && leg.side !== null && isOpeningSide(leg.side) && sideSign(leg.side) === Math.sign(quantity)),
+    at: Date.parse(order.transactionDate ?? order.createDate ?? "") || 0,
+  }));
+}
+
+/** The same for this page's orders that are no longer on today's list (earlier days), from its log. */
+function fillsOfEarlierOrders(log: OrderLog, today: BrokerOrder[]): OrderFill[] {
+  const listed = new Set(today.map((order) => order.id));
+  return log.entries.flatMap((entry) => {
+    const { orderId } = entry;
+    if ((entry.action !== "place" && entry.action !== "close") || !orderId || listed.has(orderId)) return [];
+    return Object.entries(entry.applied).map(([symbol, quantity]) => ({
+      orderId,
+      symbol,
+      quantity,
+      opens: entry.action === "place" && !(entry.kind === "stock" && quantity < 0),
+      at: Date.parse(entry.at) || 0,
+    }));
+  });
 }
 
 function orderRow(order: BrokerOrder, own: boolean, pnl: OrderPnl | null, closable: OrderRow["closable"]): OrderRow {
@@ -270,6 +312,7 @@ export async function accountSnapshot(account: TradierAccountKind, options: { wi
   const tags = log ? ownTags(log) : new Set<string>();
   const isOwn = (order: BrokerOrder) => Boolean(log && order.tag && tags.has(order.tag));
   const ownOrders = orders.ok ? orders.value.filter(isOwn) : [];
+  const working = workingCloses(ownOrders);
 
   // One quote read for the positions' marks and for this page's filled orders' P/L.
   const quoteSymbols = [
@@ -285,20 +328,33 @@ export async function accountSnapshot(account: TradierAccountKind, options: { wi
 
   let positionRows: AccountResponse["positions"];
   if (positions.ok) {
-    const rows: PositionRow[] = positions.value.map((position) => {
+    const listed = orders.ok ? orders.value : [];
+    const ownOpen = openFills([...(log ? fillsOfEarlierOrders(log, listed) : []), ...ownOrders.flatMap(fillsOfOrder)]);
+    const otherOpen = openFills(listed.filter((order) => !isOwn(order)).flatMap(fillsOfOrder));
+    const rows: PositionRow[] = positions.value.flatMap((position) => {
       const quote = quotes.find((q) => q.symbol === position.symbol);
       const multiplier = multiplierFor(position.symbol);
-      return {
-        ...position,
-        label: contractLabel(position.symbol),
-        multiplier,
-        last: quote?.last ?? null,
-        bid: quote?.bid ?? null,
-        ask: quote?.ask ?? null,
-        pnl: unrealizedPnl({ quantity: position.quantity, last: quote?.last ?? null, costBasis: position.costBasis, multiplier }),
-        ownership: log ? positionOwnership(position.quantity, ledger[position.symbol]) : "other",
-        own: log ? ownedPart(position.quantity, ledger[position.symbol]) : 0,
-      };
+      const own = ownedPart(position.quantity, ledger[position.symbol]);
+      let closableLeft = closableCount(position.symbol, own, working);
+      return splitByOrder(position, own, ownOpen, otherOpen).map((part) => {
+        const closing = part.own ? Math.min(Math.abs(part.quantity), closableLeft) : 0;
+        closableLeft -= closing;
+        const costBasis = part.quantity === position.quantity ? position.costBasis : round2((position.costBasis * part.quantity) / position.quantity);
+        return {
+          ...position,
+          quantity: part.quantity,
+          costBasis,
+          orderId: part.orderId,
+          label: contractLabel(position.symbol),
+          multiplier,
+          last: quote?.last ?? null,
+          bid: quote?.bid ?? null,
+          ask: quote?.ask ?? null,
+          pnl: unrealizedPnl({ quantity: part.quantity, last: quote?.last ?? null, costBasis, multiplier }),
+          own: part.own,
+          closable: part.quantity < 0 ? 0 - closing : closing,
+        };
+      });
     });
     positionRows = { ok: true, value: rows };
   } else {
@@ -313,7 +369,7 @@ export async function accountSnapshot(account: TradierAccountKind, options: { wi
     const rows = orders.value
       .map((order) => {
         const own = isOwn(order);
-        return orderRow(order, own, own ? (pnl[order.id] ?? null) : null, own ? closableOf(order, pnl[order.id], positions.ok ? positions.value : null, ledger) : null);
+        return orderRow(order, own, own ? (pnl[order.id] ?? null) : null, own ? closableOf(pnl[order.id], positions.ok ? positions.value : null, ledger, working) : []);
       })
       .sort((a, b) => (String(b.order.createDate) > String(a.order.createDate) ? 1 : -1));
     orderRows = { ok: true, value: rows };
@@ -376,7 +432,9 @@ async function findOrderByTag(account: TradierAccountKind, tag: string): Promise
  * Preview (dry run, nothing placed) or place one ticket. The ticket is
  * checked again here, positions and this app's order log are read fresh
  * (a failed read stops it), and a reduction of a position this page did not
- * open needs `acknowledgeForeign`.
+ * open needs `acknowledgeForeign`. For a close, today's orders are read too:
+ * the log is brought up to date with their fills first, and what a working
+ * order is already closing cannot be closed again.
  */
 export async function submitTicket(
   account: TradierAccountKind,
@@ -392,22 +450,33 @@ export async function submitTicket(
   if (!positions.ok) {
     return fromTradier(positions, "Nothing was sent: the account's positions could not be read from Tradier (a failed read is never taken as \"no positions\"). ");
   }
+  const closing = closingLegs(ticket);
+  const orders = closing.length > 0 ? await tradier.listOrders(account) : null;
+  if (orders && !orders.ok) {
+    return fromTradier(orders, "Nothing was sent: the account's orders could not be read from Tradier, so it is not known whether this is already being closed. ");
+  }
   let log: OrderLog;
   try {
-    log = (await readOrderLog(account)).log;
+    log = orders ? await reconcileOrderLog(account, orders.value, positions.value) : (await readOrderLog(account)).log;
   } catch (error) {
     console.error("Reading the Tradier order log failed", error instanceof Error ? error.message : error);
     return fail(503, "Nothing was sent: this app's order log could not be read, so this order could not be recorded first.");
   }
   const ledger = ledgerQuantities(log);
 
-  if (ticket.kind === "close") {
-    const held = positions.value.find((p) => p.symbol === ticket.symbol)?.quantity ?? 0;
-    if (held === 0 || Math.sign(held) !== Math.sign(ticket.quantity) || Math.abs(ticket.quantity) > Math.abs(held)) {
+  const tags = ownTags(log);
+  const working = workingCloses((orders?.value ?? []).filter((order) => order.tag && tags.has(order.tag)));
+  for (const leg of closing) {
+    const held = positions.value.find((p) => p.symbol === leg.symbol)?.quantity ?? 0;
+    if (held === 0 || Math.sign(held) !== Math.sign(leg.quantity) || Math.abs(leg.quantity) > Math.abs(held)) {
       return fail(409, "That position has changed since the page last read it. Nothing was sent; check Open positions again.");
     }
-    if (Math.abs(ticket.quantity) > Math.abs(ownedPart(held, ledger[ticket.symbol]))) {
+    const own = ownedPart(held, ledger[leg.symbol]);
+    if (Math.abs(leg.quantity) > Math.abs(own)) {
       return fail(403, `Nothing was sent: only what this page opened can be closed here. ${FOREIGN_WARNING}`);
+    }
+    if (Math.abs(leg.quantity) > closableCount(leg.symbol, own, working)) {
+      return fail(409, `Nothing was sent: an order closing ${contractLabel(leg.symbol)} is already working. See Pending orders.`);
     }
   }
 
@@ -441,7 +510,7 @@ export async function submitTicket(
   try {
     const entry = await addLogEntry(account, {
       by: admin.username,
-      action: ticket.kind === "close" ? "close" : "place",
+      action: closing.length > 0 ? "close" : "place",
       kind: ticket.kind,
       tag,
       description,
