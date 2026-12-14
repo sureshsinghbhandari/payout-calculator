@@ -287,16 +287,19 @@ function Ladder({
 
 const PRICE_STEPS = [0.05, 0.1, 0.5, 1];
 
-/** One side of the limit price: −1 −.50 −.10 −.05 before it, +.05 +.10 +.50 +1 after it (two by two when narrow). */
+/** A row of limit price buttons: red −.05 −.10 −.50 −1 above the field, green +.05 +.10 +.50 +1 below it. */
 function PriceSteps({ direction, disabled, onStep }: { direction: 1 | -1; disabled: boolean; onStep: (by: number) => void }) {
-  const steps = direction === 1 ? PRICE_STEPS : [...PRICE_STEPS].reverse();
+  const tone =
+    direction === 1
+      ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+      : "border-red-300 bg-red-50 text-red-800 hover:bg-red-100";
   return (
-    <div className="grid grid-cols-2 gap-1 @md:flex" role="group" aria-label={direction === 1 ? "Raise the price" : "Lower the price"}>
-      {steps.map((step) => (
+    <div className="grid max-w-64 grid-cols-4 gap-1" role="group" aria-label={direction === 1 ? "Raise the price" : "Lower the price"}>
+      {PRICE_STEPS.map((step) => (
         <button
           key={step}
           type="button"
-          className="rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-sm font-medium tabular-nums text-slate-700 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          className={`rounded-lg border px-1.5 py-1.5 text-sm font-semibold tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 disabled:cursor-not-allowed disabled:opacity-50 ${tone}`}
           aria-label={`Price ${direction === 1 ? "up" : "down"} ${step.toFixed(2)}`}
           disabled={disabled}
           onClick={() => onStep(direction * step)}
@@ -553,24 +556,26 @@ export function OptionsView({
                 </div>
               </div>
               {entry === "limit" && (
-                <div className="@container">
+                <div>
                   <label htmlFor={ids.price} className={label}>
                     Limit price
                   </label>
-                  <div className="mt-1 flex flex-wrap items-center gap-1">
+                  <div className="mt-1 space-y-1">
                     <PriceSteps direction={-1} disabled={!selected} onStep={stepPrice} />
-                    <input
-                      id={ids.price}
-                      className={`${input} max-w-20 text-center tabular-nums`}
-                      inputMode="decimal"
-                      value={priceText}
-                      disabled={!selected}
-                      onChange={(e) => selected && setPriceEdit({ symbol: selected, text: e.target.value })}
-                    />
+                    <div className="flex max-w-64 items-center gap-1">
+                      <input
+                        id={ids.price}
+                        className={`${input} min-w-0 text-center font-semibold tabular-nums`}
+                        inputMode="decimal"
+                        value={priceText}
+                        disabled={!selected}
+                        onChange={(e) => selected && setPriceEdit({ symbol: selected, text: e.target.value })}
+                      />
+                      <button type="button" className={`${smallButton} shrink-0`} disabled={!selected} onClick={() => void fetchPrice()}>
+                        Fetch price
+                      </button>
+                    </div>
                     <PriceSteps direction={1} disabled={!selected} onStep={stepPrice} />
-                    <button type="button" className={smallButton} disabled={!selected} onClick={() => void fetchPrice()}>
-                      Fetch price
-                    </button>
                   </div>
                 </div>
               )}
