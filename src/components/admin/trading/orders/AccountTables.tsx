@@ -56,7 +56,11 @@ const td = "whitespace-nowrap px-2 py-1.5 align-top text-sm text-slate-800";
 /** A leg's line under its order's row. */
 const legTd = "whitespace-nowrap px-2 pb-1 align-top text-xs text-slate-500";
 
-/** "Short" in red or "Long" in green, in front of a spread's leg. */
+/** A row of another app's: faded, no colours, so it reads as disabled. */
+const othersRow = "cursor-not-allowed bg-slate-200 opacity-60 grayscale";
+const othersTitle = "Not placed from this page: it can't be changed or closed here";
+
+/** "Short" in red or "Long" in green, in front of a contract. */
 function LegWord({ quantity }: { quantity: number }) {
   return <span className={`inline-block w-10 font-semibold ${quantity < 0 ? "text-red-700" : "text-emerald-700"}`}>{quantity < 0 ? "Short" : "Long"}</span>;
 }
@@ -185,7 +189,8 @@ export function TodaysOrders({
       ) : (
         <div className="max-h-96 overflow-auto">
           <table className="min-w-full">
-            <thead className="sticky top-0 bg-white">
+            {/* z: faded rows would otherwise be drawn over it while scrolling. */}
+            <thead className="sticky top-0 z-[1] bg-white">
               <tr>
                 <th className={th}>Time (ET)</th>
                 <th className={th}>Contract</th>
@@ -223,7 +228,7 @@ export function TodaysOrders({
                 </tr>
               ))}
               {rows.map((row) => (
-                <tr key={row.order.id}>
+                <tr key={row.order.id} className={row.own ? "" : othersRow} title={row.own ? undefined : othersTitle}>
                   <td className={td}>{clock(row.order.createDate)}</td>
                   <td className={`${td} whitespace-normal`}>
                     <ContractCell row={row} />
@@ -442,13 +447,22 @@ export function OpenPositions({
             </table>
           </div>
           <p className="mt-2 text-xs text-slate-500">
-            Contracts opened by the same order are one row. Only orders placed from this page can be ticked and closed here. An order id of — means Tradier no
+            Contracts opened by the same order are one row: green in profit, red at a loss. Grey rows were not placed from this page, so they can&apos;t be
+            ticked or closed here. An order id of — means Tradier no
             longer lists the order that opened it (it lists only today&apos;s).
           </p>
         </>
       )}
     </section>
   );
+}
+
+/** An order's colours: its background and left bar say profit or loss (blue while ticked); another app's is grey. */
+function groupTone(own: boolean, ticked: boolean, pnl: number | null): string {
+  if (!own) return `border-l-slate-300 ${othersRow}`;
+  const bar = !pnl ? "border-l-slate-300" : pnl > 0 ? "border-l-emerald-500" : "border-l-red-500";
+  const background = ticked ? "bg-blue-100" : !pnl ? "" : pnl > 0 ? "bg-emerald-50" : "bg-red-50";
+  return `${bar} ${background}`;
 }
 
 /** One order's positions: the merged row, then a line per leg when there are several. */
@@ -460,20 +474,23 @@ function GroupRows({ group, ticked, onTick, onClose }: { group: PositionGroup; t
   const pnl = sumOrNull(rows.map((row) => row.pnl));
   const canClose = group.legs.length > 0;
   return (
-    <tbody className={`border-t border-slate-200 ${ticked ? "bg-blue-50" : ""}`}>
+    <tbody className={`border-l-4 border-t border-t-slate-200 ${groupTone(group.own, ticked, pnl)}`} title={group.own ? undefined : othersTitle}>
       <tr>
         <td className={td}>
           <input
             type="checkbox"
             aria-label={`Select ${group.orderId ? `order ${group.orderId}, ` : ""}${name}`}
-            title={canClose ? undefined : group.own ? "Nothing left to close here" : "Not placed from this page"}
+            title={!canClose && group.own ? "Nothing left to close here" : undefined}
             checked={ticked}
             disabled={!canClose}
+            className="disabled:cursor-not-allowed"
             onChange={(e) => onTick(e.target.checked)}
           />
         </td>
         <td className={`${td} tabular-nums`}>{group.orderId ?? "—"}</td>
-        <td className={`${td} ${single ? "" : "font-semibold"}`}>{name}</td>
+        <td className={`${td} ${single ? "" : "font-semibold"}`}>
+          {single && <LegWord quantity={single.quantity} />} {name}
+        </td>
         <td className={`${td} text-right tabular-nums`}>{single ? single.quantity : rows.every((row) => Math.abs(row.quantity) === count) ? count : "—"}</td>
         <td className={`${td} text-right tabular-nums`}>{dollars(sumOrNull(rows.map((row) => row.costBasis)))}</td>
         <td className={`${td} text-right tabular-nums`}>{single ? price(single.last) : ""}</td>
@@ -559,7 +576,7 @@ export function PendingOrders({
               {rows.map((row) => {
                 const { order } = row;
                 return (
-                  <tr key={order.id}>
+                  <tr key={order.id} className={row.own ? "" : othersRow} title={row.own ? undefined : othersTitle}>
                     <td className={td}>{clock(order.createDate)}</td>
                     <td className={`${td} whitespace-normal`}>
                       <ContractCell row={row} />
