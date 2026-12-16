@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="x-ua-compatible" content="ie=edge">
+<title>Payout Calculator Launcher</title>
+<hta:application
+  id="app"
+  applicationname="PayoutCalculatorLauncher"
+  border="thin"
+  maximizebutton="no"
+  singleinstance="yes"
+  scroll="no"
+  contextmenu="no"
+  innerborder="no"
+  selection="yes" />
+<script>
+  (function () {
+    var w = 680, h = 800;
+    try {
+      h = Math.max(600, Math.min(900, screen.availHeight - 40));
+      window.resizeTo(w, h);
+      window.moveTo(Math.max(0, (screen.availWidth - w) / 2), Math.max(0, (screen.availHeight - h) / 2));
+    } catch (e) {}
+  })();
+</script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; color: #191919; background: #f4f5f7; overflow-y: auto; }
+  .wrap { padding: 18px 20px 16px; }
+  h1 { font-size: 19px; font-weight: 600; margin: 0; }
+  .sub { color: #666; margin: 2px 0 14px; }
+  .card { background: #fff; border: 1px solid #e3e4e8; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+  .card h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #444; }
+  .status { display: flex; align-items: center; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: #b5b5b5; margin-right: 10px; flex: none; }
+  .dot.on { background: #0aac23; }
+  .dot.wait { background: #fbb315; }
+  .dot.err { background: #dc3c3d; }
+  .status-main { flex: 1; }
+  .status-title { font-size: 15px; font-weight: 600; }
+  .status-detail { color: #666; margin-top: 2px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; margin: -4px; }
+  .row > * { margin: 4px; }
+  button { font-family: inherit; font-size: 13px; padding: 7px 14px; border-radius: 7px; border: 1px solid #d0d2d8; background: #fff; color: #191919; cursor: pointer; }
+  button:hover { background: #f0f1f4; }
+  button.primary { background: #257de0; border-color: #257de0; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #1b64be; }
+  button.danger { color: #b42326; }
+  button[disabled], button[disabled]:hover { opacity: 0.45; cursor: default; background: #fff; }
+  button.primary[disabled], button.primary[disabled]:hover { background: #257de0; }
+  label.check { display: inline-flex; align-items: center; color: #444; cursor: pointer; }
+  label.check input { margin: 0 6px 0 0; }
+  .kv { display: flex; align-items: baseline; margin: 6px 0; }
+  .kv .k { width: 110px; color: #666; flex: none; }
+  .kv .v { flex: 1; }
+  .ok { color: #006c10; }
+  .bad { color: #b42326; }
+  .warn { color: #8a5a00; }
+  .muted { color: #666; }
+  pre { margin: 0; background: #1e1f22; color: #d7d7d7; border-radius: 8px; padding: 10px 12px; height: 190px; overflow: auto; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; white-space: pre-wrap; word-wrap: break-word; }
+  a { color: #257de0; cursor: pointer; text-decoration: underline; }
+  .note { font-size: 12px; color: #666; margin-top: 8px; }
+  .notice { margin-top: 10px; padding: 8px 10px; border-radius: 7px; background: #fdecec; color: #8f1c1f; }
+  h2 a { font-weight: 400; margin-left: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Payout Calculator</h1>
+  <div class="sub">Launcher: get the newest code, build it, and open the app on this computer</div>
+
+  <div class="card">
+    <div class="status">
+      <div id="dot" class="dot"></div>
+      <div class="status-main">
+        <div id="statusTitle" class="status-title">Checking&hellip;</div>
+        <div id="statusDetail" class="status-detail">&nbsp;</div>
+      </div>
+      <button id="btnOpen" onclick="openBrowser()" disabled>Open in browser</button>
+    </div>
+    <div id="notice" class="notice" style="display:none"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button id="btnUpdate" class="primary" onclick="updateAndLaunch()" title="Takes new commits from GitHub (if ticked), builds the code if it changed since the last build, then starts the app and opens it.">&#9654; Update and launch</button>
+      <button id="btnLaunch" onclick="launchOnly()" title="Starts the last build as it is, without checking for new code.">&#9654; Launch last build</button>
+      <button id="btnStop" class="danger" onclick="stopServer()" disabled>&#9632; Stop</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label class="check"><input type="checkbox" id="optPull" checked> Get new commits from GitHub first</label>
+      <label class="check"><input type="checkbox" id="optOpen" checked> Open browser when ready</label>
+      <label class="check"><input type="checkbox" id="optStopOnClose"> Stop the app when this window closes</label>
+    </div>
+    <div class="note">The build takes a minute or two and only runs when the code changed since the last one. A running copy is stopped just before a build, then started again with the new code.</div>
+  </div>
+
+  <div class="card">
+    <h2>Code <a onclick="checkGitHub()">Check GitHub now</a></h2>
+    <div class="kv"><div class="k">This copy</div><div class="v" id="codeInfo">checking&hellip;</div></div>
+    <div class="kv"><div class="k">GitHub</div><div class="v" id="githubInfo">&nbsp;</div></div>
+    <div class="kv"><div class="k">Last build</div><div class="v" id="buildInfo">&nbsp;</div></div>
+    <div class="kv"><div class="k">Node.js</div><div class="v" id="nodeInfo">checking&hellip;</div></div>
+    <div class="row" style="margin-top:6px">
+      <button onclick="openFolder()">Open folder</button>
+      <button onclick="createShortcut()">Desktop shortcut</button>
+    </div>
+    <div class="note">Runs as a production build at <b>http://localhost:3123</b>, with the settings in .env.local and .env.development.local and the separate <b>local</b> data set (never the live site's data). The Trading pages use the same Tradier accounts as everywhere else.</div>
+  </div>
+
+  <div class="card" style="margin-bottom:0">
+    <h2><span id="logTitle">Server log</span> <span id="logName" class="muted" style="font-weight:400">(.launcher\server.log)</span><a id="logOther" onclick="toggleLog()">Show update log</a></h2>
+    <pre id="log">No log yet.</pre>
+  </div>
+</div>
+
+<script>
+/* Plain ES5 JScript: HTAs run in Internet Explorer's engine. The heavy work is in scripts\local-app.mjs. */
+var shell = new ActiveXObject('WScript.Shell');
+var fso = new ActiveXObject('Scripting.FileSystemObject');
+
+var PORT = 3123;
+var URL_HOME = 'http://localhost:' + PORT + '/';
+var appDir = (function () {
+  var p = String(document.location.href);
+  try { p = decodeURIComponent(p); } catch (e) { p = unescape(p); }
+  p = p.replace(/^file:\/+/i, '').replace(/\//g, '\\').replace(/[?#].*$/, '');
+  if (/^[a-z]:/i.test(p) === false && p.indexOf('\\\\') !== 0) p = '\\\\' + p; // UNC path
+  return fso.GetParentFolderName(p);
+})();
+var stateDir = appDir + '\\.launcher';
+var serverLog = stateDir + '\\server.log';
+var updateLog = stateDir + '\\update.log';
+var nextBin = appDir + '\\node_modules\\next\\dist\\bin\\next';
+
+var nodeOk = false;
+var busy = false;          // an update or a check is running
+var startingSince = 0;
+var openWhenReady = false;
+var lastHealth = null;     // the app's /api/health answer while it runs
+var code = null;           // scripts\local-app.mjs status
+var logView = 'server';
+
+function $(id) { return document.getElementById(id); }
+function q(s) { return '"' + s + '"'; }
+function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+function ensureStateDir() { try { if (!fso.FolderExists(stateDir)) fso.CreateFolder(stateDir); } catch (e) {} }
+
+function readUtf8(path) {
+  try {
+    if (!fso.FileExists(path)) return null;
+    var s = new ActiveXObject('ADODB.Stream');
+    s.Type = 2;
+    s.Charset = 'utf-8';
+    s.Open();
+    s.LoadFromFile(path);
+    var t = s.ReadText();
+    s.Close();
+    return t.replace(/^\uFEFF/, '');
+  } catch (e) {
+    return null;
+  }
+}
+function readJson(path) {
+  var t = readUtf8(path);
+  if (!t) return null;
+  try { return JSON.parse(t.replace(/^[\s\S]*?(\{)/, '$1')); } catch (e) { return null; }
+}
+function deleteFile(path) { try { if (fso.FileExists(path)) fso.DeleteFile(path); } catch (e) {} }
+
+/* Runs a command in a hidden window without freezing this one; onDone runs once it has written doneFile (or after timeoutMs). */
+function runAsync(cmd, doneFile, timeoutMs, onDone) {
+  deleteFile(doneFile);
+  shell.CurrentDirectory = appDir;
+  shell.Run('cmd /s /c "' + cmd + ' & echo done> ' + q(doneFile) + '"', 0, false);
+  var started = new Date().getTime();
+  function poll() {
+    if (fso.FileExists(doneFile)) return onDone(true);
+    if (new Date().getTime() - started > timeoutMs) return onDone(false);
+    setTimeout(poll, 500);
+  }
+  setTimeout(poll, 500);
+}
+
+/* ------------------------------------------------------------ the server process */
+function wmi() { return new ActiveXObject('WbemScripting.SWbemLocator').ConnectServer('.', 'root\\cimv2'); }
+
+/** node.exe processes running this folder's `next start` (this launcher's, or npm run start's), never `next dev`. */
+function findServers() {
+  var out = [];
+  try {
+    var e = new Enumerator(wmi().ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'node.exe'"));
+    var folder = appDir.toLowerCase();
+    for (; !e.atEnd(); e.moveNext()) {
+      var p = e.item();
+      var cl = String(p.CommandLine || '').toLowerCase();
+      if (cl.indexOf(folder) >= 0 && cl.indexOf('next\\dist\\bin\\next') >= 0 && /\sstart(\s|$)/.test(cl)) out.push(p);
+    }
+  } catch (err) {}
+  return out;
+}
+
+function startServer() {
+  if (!fso.FileExists(appDir + '\\.next\\BUILD_ID')) {
+    showNotice('There is no build yet. Click Update and launch to build the app first.');
+    return;
+  }
+  if (findServers().length) {
+    setStatus('on', 'Already running', URL_HOME);
+    if ($('optOpen').checked) openBrowser();
+    return;
+  }
+  ensureStateDir();
+  // --env-file-if-exists: the same local admin password and session secret `npm run dev` uses (next start does not read that file itself).
+  var cmd = 'node --env-file-if-exists=.env.development.local ' + q(nextBin) + ' start -p ' + PORT + ' > ' + q(serverLog) + ' 2>&1';
+  shell.CurrentDirectory = appDir;
+  shell.Run('cmd /s /c "' + cmd + '"', 0, false);
+  startingSince = new Date().getTime();
+  openWhenReady = $('optOpen').checked;
+  showLog('server');
+  setStatus('wait', 'Starting the app\u2026', 'Waiting for it to answer at ' + URL_HOME);
+  setButtons();
+  setTimeout(refresh, 800);
+}
+
+function stopServer(silent) {
+  var procs = findServers();
+  for (var i = 0; i < procs.length; i++) {
+    try { procs[i].Terminate(); } catch (e) {}
+  }
+  startingSince = 0;
+  lastHealth = null;
+  if (!silent) {
+    showNotice(null);
+    setTimeout(refresh, 600);
+  }
+  return procs.length;
+}
+
+/* ------------------------------------------------------------ actions */
+function updateAndLaunch() {
+  if (!nodeOk || busy) return;
+  busy = true;
+  showNotice(null);
+  ensureStateDir();
+  deleteFile(stateDir + '\\update-result.json');
+  showLog('update');
+  setStatus('wait', $('optPull').checked ? 'Getting new code and building if needed\u2026' : 'Building if needed\u2026',
+    'A running copy keeps going until a build is actually needed.');
+  setButtons();
+  var cmd = 'node scripts\\local-app.mjs update' + ($('optPull').checked ? ' --pull' : '') + ' > ' + q(updateLog) + ' 2>&1';
+  runAsync(cmd, stateDir + '\\update.done', 20 * 60 * 1000, function (finished) {
+    busy = false;
+    var result = readJson(stateDir + '\\update-result.json');
+    loadStatus();
+    if (!finished || !result || !result.ok) {
+      showNotice(!finished
+        ? 'The update took more than 20 minutes, so it was left alone. The details are in the update log below.'
+        : 'The update failed' + (result && result.error ? ': ' + result.error : '') + '. Nothing new was started; the details are in the update log below.');
+      refresh();
+      return;
+    }
+    if (findServers().length && !result.built && !result.installed) {
+      setStatus('on', 'Already running the newest build', URL_HOME);
+      if ($('optOpen').checked) openBrowser();
+      refresh();
+      return;
+    }
+    startServer();
+  });
+}
+
+function launchOnly() {
+  showNotice(null);
+  startServer();
+}
+
+function checkGitHub() {
+  if (!nodeOk || busy) return;
+  $('githubInfo').innerHTML = 'asking GitHub&hellip;';
+  loadStatus(true);
+}
+
+/* ------------------------------------------------------------ code status */
+function loadStatus(fetch) {
+  ensureStateDir();
+  var out = stateDir + '\\status.json';
+  deleteFile(out);
+  runAsync('node scripts\\local-app.mjs ' + (fetch ? 'check' : 'status') + ' > ' + q(out) + ' 2>&1', stateDir + '\\status.done', 120000, function () {
+    code = readJson(out);
+    renderCode(fetch);
+    setButtons();
+  });
+}
+
+function when(ms) {
+  if (!ms) return '';
+  var d = new Date(ms);
+  return d.toLocaleDateString() + ' ' + d.toLocaleTimeString();
+}
+
+function renderCode(fetched) {
+  if (!code) {
+    $('codeInfo').innerHTML = '<span class="bad">Could not read the code\'s state.</span> Is Git installed?';
+    return;
+  }
+  $('codeInfo').innerHTML = esc(code.branch) + ' at <b>' + esc(code.head) + '</b> ' + esc(code.subject) +
+    (code.uncommitted ? ' <span class="warn">(with uncommitted changes)</span>' : '');
+  var gh;
+  if (!code.upstream) gh = '<span class="muted">This branch does not follow a GitHub branch.</span>';
+  else if (code.ahead === null) gh = '<span class="muted">Not known.</span>';
+  else {
+    var parts = [];
+    if (code.behind > 0) parts.push('<span class="warn">' + plural(code.behind, 'new commit') + ' on GitHub</span>');
+    if (code.ahead > 0) parts.push(plural(code.ahead, 'commit') + ' here not pushed yet');
+    gh = parts.length ? parts.join(', ') : '<span class="ok">&#10003; Up to date</span>';
+    if (fetched && code.fetched === false) gh = '<span class="bad">GitHub could not be reached.</span> ' + gh;
+    gh += ' <span class="muted">(' + esc(code.upstream) + (code.lastFetch ? ', checked ' + esc(when(code.lastFetch)) : '') + ')</span>';
+  }
+  $('githubInfo').innerHTML = gh;
+  $('buildInfo').innerHTML = code.built
+    ? '<b>' + esc(code.built.commit) + '</b>' + (code.built.uncommitted ? ' with uncommitted changes' : '') + ', ' + esc(when(Date.parse(code.built.at))) +
+      (code.needsBuild ? ' <span class="warn">: the code changed since, so Update and launch builds again.</span>' : ' <span class="ok">&#10003; the newest code</span>')
+    : '<span class="warn">No build from this launcher yet.</span> Update and launch makes one.';
+}
+
+function checkNode() {
+  var tmp = shell.ExpandEnvironmentStrings('%TEMP%') + '\\payout-node-version.txt';
+  deleteFile(tmp);
+  shell.Run('cmd /s /c "node --version > ' + q(tmp) + ' 2>&1"', 0, true);
+  var v = (readUtf8(tmp) || '').replace(/\s+$/, '');
+  var m = /^v(\d+)\.(\d+)/.exec(v);
+  var major = m ? Number(m[1]) : 0, minor = m ? Number(m[2]) : 0;
+  nodeOk = major > 22 || (major === 22 && minor >= 12);
+  $('nodeInfo').innerHTML = nodeOk
+    ? '<span class="ok">&#10003; ' + esc(v) + '</span>'
+    : '<span class="bad">' + esc(m ? v + ' is too old.' : 'Not found.') + '</span> Install Node.js 22.12 or newer from <a onclick="shell.Run(\'https://nodejs.org\')">nodejs.org</a>, then reopen this launcher.';
+}
+
+/* ------------------------------------------------------------ status line, buttons and log */
+function setStatus(kind, title, detail) {
+  $('dot').className = 'dot' + (kind ? ' ' + kind : '');
+  $('statusTitle').innerHTML = esc(title);
+  $('statusDetail').innerHTML = detail ? esc(detail) : '&nbsp;';
+}
+
+function setButtons() {
+  var running = findServers().length > 0;
+  $('btnUpdate').disabled = busy || !nodeOk;
+  $('btnLaunch').disabled = busy || !nodeOk || running || startingSince > 0;
+  $('btnStop').disabled = busy || (!running && !startingSince);
+  $('btnOpen').disabled = !lastHealth;
+}
+
+function showNotice(text) {
+  $('notice').style.display = text ? '' : 'none';
+  $('notice').innerHTML = text ? esc(text) : '';
+}
+
+function showLog(which) {
+  logView = which;
+  $('logTitle').innerHTML = which === 'update' ? 'Update log' : 'Server log';
+  $('logName').innerHTML = which === 'update' ? '(.launcher\\update.log)' : '(.launcher\\server.log)';
+  $('logOther').innerHTML = which === 'update' ? 'Show server log' : 'Show update log';
+  $('log').setAttribute('data-text', '');
+  renderLog();
+}
+function toggleLog() { showLog(logView === 'update' ? 'server' : 'update'); }
+
+function renderLog() {
+  var box = $('log');
+  var text = readUtf8(logView === 'update' ? updateLog : serverLog);
+  // Next.js may colour its output: drop the escape codes.
+  text = text == null ? 'No log yet.' : text.replace(/\u001b\[[0-9;]*m/g, '');
+  if (text.length > 20000) text = '\u2026' + text.slice(-20000);
+  if (box.getAttribute('data-text') === text) return;
+  var atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  box.setAttribute('data-text', text);
+  box.innerText = text || ' ';
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+function health(done) {
+  var x;
+  try { x = new ActiveXObject('MSXML2.XMLHTTP.6.0'); } catch (e) { x = new ActiveXObject('Microsoft.XMLHTTP'); }
+  var finished = false;
+  var timer = setTimeout(function () {
+    if (finished) return;
+    finished = true;
+    try { x.abort(); } catch (e) {}
+    done(null);
+  }, 4000);
+  try {
+    x.open('GET', 'http://127.0.0.1:' + PORT + '/api/health?t=' + new Date().getTime(), true);
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4 || finished) return;
+      finished = true;
+      clearTimeout(timer);
+      var body = null;
+      try { body = JSON.parse(x.responseText); } catch (e) {}
+      done(x.status === 200 && body ? body : null);
+    };
+    x.send();
+  } catch (e) {
+    finished = true;
+    clearTimeout(timer);
+    done(null);
+  }
+}
+
+function refresh() {
+  var running = findServers().length > 0;
+  health(function (h) {
+    lastHealth = h;
+    if (h) {
+      var wasStarting = startingSince > 0;
+      startingSince = 0;
+      if (!busy) {
+        var built = code && code.built ? 'build ' + code.built.commit + ', ' : '';
+        setStatus('on', 'Running at ' + URL_HOME, built + 'data set: ' + (h.dataSet || 'unknown') + (h.status !== 'ok' ? ' (health: ' + h.status + ')' : ''));
+      }
+      if (wasStarting && openWhenReady) {
+        openWhenReady = false;
+        openBrowser();
+      }
+    } else if (!busy) {
+      if (startingSince && new Date().getTime() - startingSince < 90000 && running) {
+        setStatus('wait', 'Starting the app\u2026', 'Waiting for it to answer at ' + URL_HOME);
+      } else if (startingSince) {
+        startingSince = 0;
+        setStatus('err', 'The app did not start', 'See the server log below.');
+        var log = readUtf8(serverLog) || '';
+        showNotice(/EADDRINUSE/.test(log)
+          ? 'Port ' + PORT + ' is used by another program, so the app could not start. Close that program and try again.'
+          : 'The app stopped while starting. The details are in the server log below.');
+      } else if (running) {
+        setStatus('wait', 'Running, but not answering yet', URL_HOME);
+      } else {
+        setStatus('', 'Stopped', code && code.needsBuild ? 'Update and launch builds the newest code and starts it.' : 'Launch last build starts it.');
+      }
+    }
+    setButtons();
+  });
+}
+
+function openBrowser() { shell.Run(URL_HOME); }
+function openFolder() { shell.Run('explorer.exe ' + q(appDir)); }
+
+function createShortcut() {
+  try {
+    var link = shell.CreateShortcut(shell.SpecialFolders('Desktop') + '\\Payout Calculator.lnk');
+    link.TargetPath = shell.ExpandEnvironmentStrings('%SystemRoot%\\System32\\mshta.exe');
+    link.Arguments = q(appDir + '\\launcher.hta');
+    link.WorkingDirectory = appDir;
+    link.Description = 'Update, build and open the Payout Calculator on this computer';
+    link.Save();
+    alert('Shortcut "Payout Calculator" added to your desktop.');
+  } catch (e) {
+    alert('Could not create the shortcut: ' + e.message);
+  }
+}
+
+window.onbeforeunload = function () {
+  if ($('optStopOnClose').checked) stopServer(true);
+};
+
+window.onload = function () {
+  checkNode();
+  if (findServers().length) showLog('server');
+  setButtons();
+  refresh();
+  if (nodeOk) loadStatus(false);
+  setInterval(refresh, 2500);
+  setInterval(renderLog, 1000);
+};
+</script>
+</body>
+</html>

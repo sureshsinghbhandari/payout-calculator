@@ -50,3 +50,6 @@ next-env.d.ts
 .open-next
 .wrangler
 .dev.vars
+
+# launcher.hta: its logs and build record
+/.launcher/
