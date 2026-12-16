@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  parseOcc,
   bracketEconomics,
   bracketPrices,
   contractLabel,
@@ -37,6 +38,41 @@ function preferredRoot(options: ChainOption[]): string | null {
 function nearestOption(options: ChainOption[], spot: number | null): ChainOption | null {
   if (spot === null || options.length === 0) return null;
   return options.reduce((best, o) => (Math.abs(o.strike - spot) < Math.abs(best.strike - spot) ? o : best));
+}
+
+/** A spread leg's box, one part per line: "Short (sell) - SPXW", the date, "6950 PUT", bid and ask. The short leg is the trade, so it is big and dark; the long one is quiet. */
+function LegBox({ kind, option }: { kind: "short" | "long"; option: ChainOption | undefined }) {
+  const occ = option ? parseOcc(option.symbol) : null;
+  const short = kind === "short";
+  return (
+    <div className={short ? "rounded-xl border-2 border-red-700 bg-red-50 p-3 shadow-sm" : "rounded-xl border border-emerald-200 bg-emerald-50/60 p-2"}>
+      <span className={`flex flex-wrap items-center gap-1.5 ${short ? "text-sm font-bold text-slate-900" : "text-xs font-semibold text-slate-700"}`}>
+        <span className={short ? "rounded-md bg-red-800 px-2 py-0.5 text-xs uppercase tracking-wide text-white" : "text-[11px] uppercase tracking-wide text-emerald-800"}>
+          {short ? "Short (sell)" : "Long (buy)"}
+        </span>
+        {occ ? `- ${occ.root}` : ""}
+      </span>
+      {occ ? (
+        <>
+          <span className={`block tabular-nums ${short ? "mt-1 text-sm text-slate-700" : "text-xs text-slate-600"}`}>{occ.expiration}</span>
+          <span
+            className={
+              short
+                ? "mt-1 inline-block rounded-md bg-red-800 px-2 py-0.5 text-lg font-extrabold tabular-nums tracking-wide text-white"
+                : "block text-sm font-bold tabular-nums text-slate-800"
+            }
+          >
+            {strikeText(occ.strike)} {occ.right === "call" ? "CALL" : "PUT"}
+          </span>
+        </>
+      ) : (
+        <span className="block text-slate-500">—</span>
+      )}
+      <span className={`block tabular-nums ${short ? "mt-1 text-xs text-slate-700" : "text-[11px] text-slate-500"}`}>
+        Bid {price(option?.bid)} · Ask {price(option?.ask)}
+      </span>
+    </div>
+  );
 }
 
 function strikeText(strike: number): string {
@@ -632,20 +668,8 @@ export function OptionsView({
               </div>
               {/* The short leg is the trade (it brings the credit): wider and stronger; the long leg is its protection, narrower and quieter. */}
               <div className="grid grid-cols-[3fr_2fr] items-stretch gap-3 text-sm">
-                <div className="rounded-xl border-2 border-red-400 bg-red-50 p-3 shadow-sm">
-                  <span className="block text-xs font-bold uppercase tracking-wide text-red-800">Short (sell)</span>
-                  <span className="mt-0.5 block text-base font-bold text-slate-900">{shortOption ? contractLabel(shortOption.symbol) : "—"}</span>
-                  <span className="text-xs text-slate-700">
-                    Bid {price(shortOption?.bid)} · Ask {price(shortOption?.ask)}
-                  </span>
-                </div>
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2">
-                  <span className="block text-[11px] font-semibold uppercase tracking-wide text-emerald-800">Long (buy)</span>
-                  <span className="block text-xs font-semibold text-slate-700">{longOption ? contractLabel(longOption.symbol) : "—"}</span>
-                  <span className="text-[11px] text-slate-500">
-                    Bid {price(longOption?.bid)} · Ask {price(longOption?.ask)}
-                  </span>
-                </div>
+                <LegBox kind="short" option={shortOption} />
+                <LegBox kind="long" option={longOption} />
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
