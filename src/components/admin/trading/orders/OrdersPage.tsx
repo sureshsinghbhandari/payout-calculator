@@ -16,8 +16,10 @@ import type {
   QuotesResponse,
 } from "@/lib/tradier-orders-api";
 import { OpenPositions, PendingOrders, TodaysOrders } from "./AccountTables";
+import type { PayoffSpec } from "@/lib/tradier-payoff";
 import { CancelDialog, CloseManyDialog, EditDialog, SubmitDialog } from "./Dialogs";
 import { OptionsView } from "./OptionsView";
+import { PayoffDialog } from "./PayoffChart";
 import { StocksView } from "./StocksView";
 import { callApi, card, clock, dollars, input, label, price, smallButton, toggle, useChoices, usePoll, withAccount, type CloseItem, type PollOutcome } from "./client";
 
@@ -42,7 +44,8 @@ type DialogState =
   | { type: "submit"; account: TradierAccountKind; ticket: Ticket; key: number }
   | { type: "close-many"; account: TradierAccountKind; items: CloseItem[]; key: number }
   | { type: "edit"; account: TradierAccountKind; row: OrderRow }
-  | { type: "cancel"; account: TradierAccountKind; row: OrderRow };
+  | { type: "cancel"; account: TradierAccountKind; row: OrderRow }
+  | { type: "payoff"; account: TradierAccountKind; spec: PayoffSpec; spot: number | null; key: number };
 
 function outcome<T extends { ok: true }>(result: T | { ok: false; error: string; retryAfterMs?: number }): PollOutcome<T> {
   return result.ok ? { ok: true, value: result } : { ok: false, error: result.error, retryAfterMs: result.retryAfterMs ?? null };
@@ -136,6 +139,8 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
 
   const refreshChain = async (): Promise<ChainOption[] | null> => (await chain.refresh())?.options ?? null;
   const submit = (ticket: Ticket) => setDialog({ type: "submit", account: kind, ticket, key: Date.now() });
+  // The page's own price of the underlying when it is the one charted; otherwise the popup reads it.
+  const payoff = (spec: PayoffSpec) => setDialog({ type: "payoff", account: kind, spec, spot: spec.underlying === symbol ? spot : null, key: Date.now() });
   const close = (items: CloseItem[]) => {
     if (items.length === 1) submit(items[0].ticket);
     else if (items.length > 1) setDialog({ type: "close-many", account: kind, items, key: Date.now() });
@@ -333,6 +338,7 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
           onTicketModeChange={(mode) => update({ ticket: mode })}
           onRefreshChain={refreshChain}
           onSubmit={submit}
+          onPayoff={payoff}
         />
       ) : (
         <StocksView
@@ -351,6 +357,7 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
         logError={acct?.logError ?? null}
         onCancel={(row) => setDialog({ type: "cancel", account: kind, row })}
         onClose={close}
+        onPayoff={payoff}
       />
       <OpenPositions
         key={kind}
@@ -359,6 +366,7 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
         quotesError={acct?.quotesError ?? null}
         onGroup={live ? null : () => callApi<GroupsResponse>(api("/groups"), { method: "POST" })}
         onClose={close}
+        onPayoff={payoff}
       />
       <PendingOrders
         orders={acct?.orders ?? null}
@@ -374,6 +382,7 @@ export function OrdersPage({ accounts }: { accounts: AccountChoice[] }) {
       )}
       {dialog?.type === "edit" && <EditDialog account={dialog.account} row={dialog.row} onClose={() => setDialog(null)} onDone={afterAction} />}
       {dialog?.type === "cancel" && <CancelDialog account={dialog.account} row={dialog.row} onClose={() => setDialog(null)} onDone={afterAction} />}
+      {dialog?.type === "payoff" && <PayoffDialog key={dialog.key} account={dialog.account} spec={dialog.spec} spot={dialog.spot} onClose={() => setDialog(null)} />}
     </div>
   );
 }

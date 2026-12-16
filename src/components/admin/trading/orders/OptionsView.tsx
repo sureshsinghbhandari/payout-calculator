@@ -20,7 +20,9 @@ import {
   type SpreadTicket,
   type Ticket,
 } from "@/lib/tradier-orders";
+import { payoffSpec, type PayoffSpec } from "@/lib/tradier-payoff";
 import { card, dollars, input, label, parseInput, price, primaryButton, smallButton, toggle } from "./client";
+import { PayoffButton } from "./PayoffChart";
 
 /** SPX lists both SPX and SPXW for some dates: prefer the weekly (PM-settled) root, else the one with most strikes. */
 function preferredRoot(options: ChainOption[]): string | null {
@@ -326,6 +328,7 @@ export function OptionsView({
   onTicketModeChange,
   onRefreshChain,
   onSubmit,
+  onPayoff,
 }: {
   chain: ChainOption[] | null;
   chainError: string | null;
@@ -338,6 +341,7 @@ export function OptionsView({
   onTicketModeChange: (mode: "single" | "spread") => void;
   onRefreshChain: () => Promise<ChainOption[] | null>;
   onSubmit: (ticket: Ticket) => void;
+  onPayoff: (spec: PayoffSpec) => void;
 }) {
   const [rootChoice, setRootChoice] = useState<string | null>(null);
   const sideOptions = useMemo(() => (chain ?? []).filter((o) => o.right === right), [chain, right]);
@@ -465,6 +469,20 @@ export function OptionsView({
       setCreditEdit({ pair: pairKey, text: mid !== null ? mid.toFixed(2) : "" });
     }
   };
+
+  const spreadPayoff =
+    shortOption && longOption && economicsCredit !== null
+      ? payoffSpec({
+          title: `Ticket: ${right === "put" ? "Put" : "Call"} credit spread ${shortStrike}/${longStrike}`,
+          legs: [
+            { symbol: shortOption.symbol, quantity: -spreadQty },
+            { symbol: longOption.symbol, quantity: spreadQty },
+          ],
+          cash: economicsCredit * 100 * spreadQty,
+          nowPnl: null,
+          basis: spreadEntry === "limit" ? `the limit credit, ${economicsCredit.toFixed(2)}` : `the mid credit, ${economicsCredit.toFixed(2)} (a market order fills at whatever the market gives)`,
+        })
+      : null;
 
   const marks: Record<string, "short" | "long"> = {};
   if (ticketMode === "spread") {
@@ -612,18 +630,19 @@ export function OptionsView({
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                <div className="rounded-xl border border-red-200 bg-red-50 p-2">
-                  <span className={label}>Short (sell)</span>
-                  <span className="block font-semibold">{shortOption ? contractLabel(shortOption.symbol) : "—"}</span>
-                  <span className="text-xs text-slate-600">
+              {/* The short leg is the trade (it brings the credit): wider and stronger; the long leg is its protection, narrower and quieter. */}
+              <div className="grid grid-cols-[3fr_2fr] items-stretch gap-3 text-sm">
+                <div className="rounded-xl border-2 border-red-400 bg-red-50 p-3 shadow-sm">
+                  <span className="block text-xs font-bold uppercase tracking-wide text-red-800">Short (sell)</span>
+                  <span className="mt-0.5 block text-base font-bold text-slate-900">{shortOption ? contractLabel(shortOption.symbol) : "—"}</span>
+                  <span className="text-xs text-slate-700">
                     Bid {price(shortOption?.bid)} · Ask {price(shortOption?.ask)}
                   </span>
                 </div>
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2">
-                  <span className={label}>Long (buy)</span>
-                  <span className="block font-semibold">{longOption ? contractLabel(longOption.symbol) : "—"}</span>
-                  <span className="text-xs text-slate-600">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2">
+                  <span className="block text-[11px] font-semibold uppercase tracking-wide text-emerald-800">Long (buy)</span>
+                  <span className="block text-xs font-semibold text-slate-700">{longOption ? contractLabel(longOption.symbol) : "—"}</span>
+                  <span className="text-[11px] text-slate-500">
                     Bid {price(longOption?.bid)} · Ask {price(longOption?.ask)}
                   </span>
                 </div>
@@ -720,7 +739,10 @@ export function OptionsView({
                 </div>
                 <div>
                   <dt className="text-xs text-slate-500">Return on risk</dt>
-                  <dd className="font-medium tabular-nums">{eco?.returnOnRisk == null ? "—" : `${(eco.returnOnRisk * 100).toFixed(1)}%`}</dd>
+                  <dd className="flex items-center gap-2 font-medium tabular-nums">
+                    {eco?.returnOnRisk == null ? "—" : `${(eco.returnOnRisk * 100).toFixed(1)}%`}
+                    <PayoffButton disabled={spreadPayoff === null} onClick={() => spreadPayoff && onPayoff(spreadPayoff)} />
+                  </dd>
                 </div>
               </dl>
               {spreadEntry === "market" && <p className="text-xs text-slate-500">Figures above use the mid credit; a market order fills at whatever the market gives.</p>}

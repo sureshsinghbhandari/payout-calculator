@@ -16,7 +16,9 @@ import {
   type CloseLeg,
 } from "@/lib/tradier-orders";
 import type { ApiFailure, AttemptRow, GroupsResponse, OrderRow, PositionRow } from "@/lib/tradier-orders-api";
+import { orderPayoff, payoffSpec, type PayoffSpec } from "@/lib/tradier-payoff";
 import { card, clock, closeItems, dollars, pnlTone, price, primaryButton, signedDollars, smallButton, toggle, type CloseItem } from "./client";
+import { PayoffButton } from "./PayoffChart";
 
 function OwnerBadge({ own }: { own: boolean }) {
   return (
@@ -180,6 +182,7 @@ export function TodaysOrders({
   logError,
   onCancel,
   onClose,
+  onPayoff,
 }: {
   orders: OrderRow[] | null;
   attempts: AttemptRow[];
@@ -187,6 +190,7 @@ export function TodaysOrders({
   logError: string | null;
   onCancel: (row: OrderRow) => void;
   onClose: (items: CloseItem[]) => void;
+  onPayoff: (spec: PayoffSpec) => void;
 }) {
   const [show, setShow] = useState<"mine" | "all">("mine");
   const all = orders ?? [];
@@ -265,7 +269,9 @@ export function TodaysOrders({
                   <td className={`${td} whitespace-normal text-red-700`}>{attempt.error ?? ""}</td>
                 </tr>
               ))}
-              {rows.map((row) => (
+              {rows.map((row) => {
+                const payoff = row.own ? orderPayoff(row.order, `Order ${row.order.id}: ${row.order.class === "multileg" ? multilegTitle(row.order) : row.label}`) : null;
+                return (
                 <tr key={row.order.id} className={row.own ? "" : othersRow} title={row.own ? undefined : othersTitle}>
                   <td className={td}>{clock(row.order.createDate)}</td>
                   <td className={`${td} whitespace-normal`}>
@@ -284,6 +290,7 @@ export function TodaysOrders({
                   <td className={td}>
                     {row.own && (
                       <div className="flex items-center gap-1.5">
+                        {payoff && <PayoffButton onClick={() => onPayoff(payoff)} />}
                         {isPendingStatus(row.order.status) && (
                           <button type="button" className={smallButton} onClick={() => onCancel(row)}>
                             Cancel
@@ -304,7 +311,8 @@ export function TodaysOrders({
                   <td className={`${td} font-mono text-xs`}>{row.order.tag ?? "—"}</td>
                   <td className={`${td} whitespace-normal text-red-700`}>{row.order.reason ?? ""}</td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -364,12 +372,14 @@ export function OpenPositions({
   quotesError,
   onGroup,
   onClose,
+  onPayoff,
 }: {
   positions: PositionRow[] | null;
   error: string | null;
   quotesError: string | null;
   onGroup: (() => Promise<GroupsResponse | ApiFailure>) | null;
   onClose: (items: CloseItem[]) => void;
+  onPayoff: (spec: PayoffSpec) => void;
 }) {
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [grouping, setGrouping] = useState(false);
@@ -480,6 +490,7 @@ export function OpenPositions({
                   ticked={group.legs.length > 0 && ticked.has(group.key)}
                   onTick={(on) => tick([group.key], on)}
                   onClose={() => close([group])}
+                  onPayoff={onPayoff}
                 />
               ))}
             </table>
@@ -504,13 +515,35 @@ function groupTone(own: boolean, ticked: boolean, pnl: number | null): string {
 }
 
 /** One order's positions: the merged row, then a line per leg when there are several. */
-function GroupRows({ group, ticked, onTick, onClose }: { group: PositionGroup; ticked: boolean; onTick: (on: boolean) => void; onClose: () => void }) {
+function GroupRows({
+  group,
+  ticked,
+  onTick,
+  onClose,
+  onPayoff,
+}: {
+  group: PositionGroup;
+  ticked: boolean;
+  onTick: (on: boolean) => void;
+  onClose: () => void;
+  onPayoff: (spec: PayoffSpec) => void;
+}) {
   const { rows } = group;
   const single = rows.length === 1 ? rows[0] : null;
   const name = groupLabel(rows);
   const count = Math.abs(rows[0].quantity);
   const pnl = sumOrNull(rows.map((row) => row.pnl));
   const canClose = group.legs.length > 0;
+  // What it pays at expiration against what was paid for it (Tradier's cost basis: − for a short).
+  const payoff = group.own
+    ? payoffSpec({
+        title: `${group.orderId ? `Order ${group.orderId}: ` : ""}${name}`,
+        legs: rows.map((row) => ({ symbol: row.symbol, quantity: row.quantity })),
+        cash: -rows.reduce((sum, row) => sum + row.costBasis, 0),
+        nowPnl: pnl,
+        basis: "the cost basis",
+      })
+    : null;
   return (
     <tbody className={`border-l-4 border-t border-t-slate-200 ${groupTone(group.own, ticked, pnl)}`} title={group.own ? undefined : othersTitle}>
       <tr>
@@ -537,17 +570,20 @@ function GroupRows({ group, ticked, onTick, onClose }: { group: PositionGroup; t
           <OwnerBadge own={group.own} />
         </td>
         <td className={td}>
-          {canClose ? (
-            <button type="button" className={smallButton} onClick={onClose}>
-              Close
-            </button>
-          ) : (
-            group.own && (
-              <span className="text-xs text-slate-500">
-                {single && !isOptionSymbol(single.symbol) && single.quantity < 0 ? "Short stock is not closed here" : "Close order working"}
-              </span>
-            )
-          )}
+          <div className="flex items-center gap-1.5">
+            {payoff && <PayoffButton onClick={() => onPayoff(payoff)} />}
+            {canClose ? (
+              <button type="button" className={smallButton} onClick={onClose}>
+                Close
+              </button>
+            ) : (
+              group.own && (
+                <span className="text-xs text-slate-500">
+                  {single && !isOptionSymbol(single.symbol) && single.quantity < 0 ? "Short stock is not closed here" : "Close order working"}
+                </span>
+              )
+            )}
+          </div>
         </td>
       </tr>
       {!single &&

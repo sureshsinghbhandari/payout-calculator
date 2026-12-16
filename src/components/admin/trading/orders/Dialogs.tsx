@@ -16,7 +16,7 @@ import { FOREIGN_WARNING, type ActionResponse, type OrderRow, type PreviewRespon
 import { accountWord, callApi, confirmButton, dollars, input, label, parseInput, smallButton, withAccount, type CloseItem } from "./client";
 
 /** A modal on the native <dialog> (focus stays inside, Escape closes unless a request is in flight). */
-function Modal({
+export function Modal({
   title,
   account,
   busy,
